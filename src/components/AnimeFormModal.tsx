@@ -47,6 +47,7 @@ import {
 import {
   buildRangeTextFromPicked,
   getVolEntries,
+  normalizeStartVol,
   normalizeVolumes,
   SOURCE_TYPES,
   SOURCE_UNITS,
@@ -63,6 +64,7 @@ export interface InlineSourceDraft {
   unit: string;
   watched: number;
   total: number;
+  startVol?: number;
   rangeText: string;
   isDiscontinuous: boolean;
   note: string;
@@ -422,6 +424,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
         unit: ins.unit,
         watched: Math.max(0, Number(ins.watched) || 0),
         total: Math.max(1, Number(ins.total) || 1),
+        startVol: normalizeStartVol(ins.startVol) > 1 ? normalizeStartVol(ins.startVol) : undefined,
         links: ins.links.filter((l) => l.url.trim()),
         note: ins.note.trim(),
         volumes: normalizeVolumes(ins.volumes),
@@ -1261,6 +1264,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                             unit: '卷',
                             watched: 0,
                             total: 1,
+                            startVol: 1,
                             rangeText: '',
                             isDiscontinuous: false,
                             note: '',
@@ -1519,7 +1523,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                         className="px-2.5 py-1.5 bg-white border border-zinc-200 rounded-md"
                       />
                     </div>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       <label className="space-y-1">
                         <span className="text-zinc-500">已读</span>
                         <input
@@ -1553,6 +1557,25 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                         />
                       </label>
                       <label className="space-y-1">
+                        <span className="text-zinc-500">起始{ins.unit}数</span>
+                        <input
+                          type="number"
+                          min={1}
+                          value={normalizeStartVol(ins.startVol)}
+                          onChange={(e) =>
+                            setInlineSources((prev) =>
+                              prev.map((r, i) =>
+                                i === idx
+                                  ? { ...r, startVol: Math.max(1, Math.floor(Number(e.target.value) || 1)) }
+                                  : r
+                              )
+                            )
+                          }
+                          title="如第二部填 16，正卷会从第16卷开始编号"
+                          className="w-full px-2 py-1 bg-white border border-zinc-200 rounded-md font-mono-num"
+                        />
+                      </label>
+                      <label className="space-y-1">
                         <span className="text-zinc-500">状态</span>
                         <select
                           value={ins.status}
@@ -1574,6 +1597,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                       unit={ins.unit}
                       totalCount={ins.total}
                       watchedCount={ins.watched}
+                      startVol={ins.startVol}
                       onChange={(vols) =>
                         setInlineSources((prev) =>
                           prev.map((r, i) => (i === idx ? { ...r, volumes: vols } : r))

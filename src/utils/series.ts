@@ -363,12 +363,19 @@ export interface VolEntryWithIdx extends VolumeItem {
   label: string;
 }
 
+export function normalizeStartVol(val?: number | string | null): number {
+  const n = Math.floor(Number(val));
+  return Number.isFinite(n) && n >= 1 ? n : 1;
+}
+
 export function getVolEntries(src?: SeriesSource | null): VolEntryWithIdx[] {
   const vols = normalizeVolumes(src?.volumes);
+  const startVol = normalizeStartVol(src?.startVol);
   const cnt: Record<string, number> = {};
   return vols.map((v, i) => {
     cnt[v.kind] = (cnt[v.kind] || 0) + 1;
-    return { ...v, idx: i, label: volumeLabel(v.kind, cnt[v.kind], src?.unit || '卷') };
+    const displayNo = v.kind === '正卷' ? startVol + cnt[v.kind] - 1 : cnt[v.kind];
+    return { ...v, idx: i, label: volumeLabel(v.kind, displayNo, src?.unit || '卷') };
   });
 }
 
@@ -400,12 +407,14 @@ export function resolveAdaptedVolIndices(
   const entries = getVolEntries(src);
   if (entries.length === 0) return result;
 
-  // Map (kind, numberInKind) -> global entry idx
+  // Map (kind, displayNumberInKind) -> global entry idx
+  const startVol = normalizeStartVol(src.startVol);
   const lookup = new Map<string, number>();
   const kindCounters: Record<string, number> = {};
   entries.forEach((en) => {
     kindCounters[en.kind] = (kindCounters[en.kind] || 0) + 1;
-    lookup.set(`${en.kind}:${kindCounters[en.kind]}`, en.idx);
+    const displayNo = en.kind === '正卷' ? startVol + kindCounters[en.kind] - 1 : kindCounters[en.kind];
+    lookup.set(`${en.kind}:${displayNo}`, en.idx);
   });
 
   matchedAdaptations.forEach((ad) => {

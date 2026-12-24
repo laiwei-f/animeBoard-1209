@@ -5,6 +5,7 @@ import { normalizeLinkList } from '../utils/links';
 import {
   assignSeriesThemes,
   getSeriesTheme,
+  normalizeStartVol,
   normalizeVolumes,
   parseSeriesLevels,
   readKindCount,
@@ -333,6 +334,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
           ...s,
           seriesName: (s.seriesName || '').trim(),
           title: (s.title || '').trim() || '未命名原作',
+          startVol: normalizeStartVol(s.startVol) > 1 ? normalizeStartVol(s.startVol) : undefined,
           links: normalizeLinkList(s).filter((l) => l.url),
           volumes: normalizeVolumes(s.volumes),
         })
@@ -658,7 +660,34 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
                           </div>
                         </div>
 
-                        <label className="sm:col-span-6 space-y-1 flex flex-col justify-center">
+                        <label className="sm:col-span-2 bg-white/85 border border-zinc-200/90 rounded-lg px-3 py-2 flex flex-col justify-between">
+                          <span className="text-[11px] text-zinc-500 font-medium">
+                            起始{src.unit}数
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            value={normalizeStartVol(src.startVol)}
+                            onChange={(e) => {
+                              const n = Math.max(1, Math.floor(Number(e.target.value) || 1));
+                              updateSrc(idx, { startVol: n > 1 ? n : undefined });
+                            }}
+                            title="设置正卷编号起始值（如第二部填 16，正卷会显示为第16~22卷）"
+                            className="w-full px-1.5 py-1 mt-0.5 text-xs bg-white border border-zinc-200 rounded font-mono-num focus:outline-none focus:border-zinc-400"
+                          />
+                          <span className="text-[10px] font-mono-num text-zinc-500 truncate mt-0.5">
+                            {(() => {
+                              const mainTot = readKindTotal(src, '正卷');
+                              const sVol = normalizeStartVol(src.startVol);
+                              if (mainTot <= 0) return `正卷从第${sVol}${src.unit}起`;
+                              return mainTot === 1
+                                ? `第${sVol}${src.unit}`
+                                : `第${sVol}~${sVol + mainTot - 1}${src.unit}`;
+                            })()}
+                          </span>
+                        </label>
+
+                        <label className="sm:col-span-4 space-y-1 flex flex-col justify-center">
                           <span className="text-zinc-600 font-medium">简介 / 备注</span>
                           <input
                             type="text"
@@ -825,6 +854,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
                         unit={src.unit}
                         totalCount={readKindTotal(src, '正卷')}
                         watchedCount={readKindCount(src, '正卷')}
+                        startVol={src.startVol}
                         onChange={(nextVols) => updateSrcVolumes(idx, nextVols)}
                         defaultOpen={Boolean(editSourceId)}
                       />

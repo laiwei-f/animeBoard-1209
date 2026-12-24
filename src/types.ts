@@ -29,6 +29,7 @@ export interface SeriesSource {
   unit: string;
   watched: number;
   total: number;
+  startVol?: number;
   watchedByKind?: Record<string, number>;
   totalByKind?: Record<string, number>;
   url?: string;

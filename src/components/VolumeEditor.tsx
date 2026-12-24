@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ArrowDownUp, Calendar, ChevronDown, ChevronRight, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import type { VolKind, VolumeItem } from '../types';
 import { isFullDateStr, normalizePartialDate, partialDateSortKey } from '../utils/date';
-import { normalizeVolumes, VOL_KINDS, volumeLabel } from '../utils/series';
+import { normalizeStartVol, normalizeVolumes, VOL_KINDS, volumeLabel } from '../utils/series';
 import { LinkListEditor } from './ReadLinks';
 
 interface VolumeEditorProps {
@@ -10,6 +10,7 @@ interface VolumeEditorProps {
   unit: string;
   totalCount?: number;
   watchedCount?: number;
+  startVol?: number;
   onChange: (next: VolumeItem[]) => void;
   defaultOpen?: boolean;
   label?: string;
@@ -20,6 +21,7 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
   unit,
   totalCount,
   watchedCount,
+  startVol = 1,
   onChange,
   defaultOpen = false,
   label = '分卷 / 分话目录',
@@ -28,15 +30,17 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
   const [kindFilter, setKindFilter] = useState<'all' | VolKind>('all');
 
   const normalized = normalizeVolumes(volumes);
+  const baseStartVol = normalizeStartVol(startVol);
 
   const countByKind: Record<string, number> = {};
   const indexed = normalized.map((v, idx) => {
     countByKind[v.kind] = (countByKind[v.kind] || 0) + 1;
+    const displayNo = v.kind === '正卷' ? baseStartVol + countByKind[v.kind] - 1 : countByKind[v.kind];
     return {
       v,
       idx,
-      seqNo: countByKind[v.kind],
-      label: volumeLabel(v.kind, countByKind[v.kind], unit || '卷'),
+      seqNo: displayNo,
+      label: volumeLabel(v.kind, displayNo, unit || '卷'),
     };
   });
 
@@ -117,7 +121,8 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
               className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] bg-white border border-zinc-200 rounded hover:bg-zinc-100 text-zinc-700"
               title="按正卷总数自动补全正卷目录行"
             >
-              <RefreshCw className="w-3 h-3" /> 按正卷数同步({totalCount})
+              <RefreshCw className="w-3 h-3" /> 按正卷数同步(
+              {baseStartVol > 1 ? `${baseStartVol}~${baseStartVol + totalCount - 1}` : totalCount})
             </button>
           )}
           <button
