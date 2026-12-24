@@ -11,6 +11,7 @@ interface VolumeEditorProps {
   totalCount?: number;
   watchedCount?: number;
   startVol?: number;
+  defaultKind?: VolKind;
   onChange: (next: VolumeItem[]) => void;
   defaultOpen?: boolean;
   label?: string;
@@ -22,6 +23,7 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
   totalCount,
   watchedCount,
   startVol = 1,
+  defaultKind = '正卷',
   onChange,
   defaultOpen = false,
   label = '分卷 / 分话目录',
@@ -134,7 +136,7 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => handleAddVolume(kindFilter === 'all' ? '正卷' : kindFilter)}
+            onClick={() => handleAddVolume(kindFilter === 'all' ? defaultKind : kindFilter)}
             className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] bg-zinc-900 text-white rounded hover:bg-zinc-800"
           >
             <Plus className="w-3 h-3" /> 新增卷/话

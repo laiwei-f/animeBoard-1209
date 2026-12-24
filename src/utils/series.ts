@@ -209,13 +209,17 @@ export function sourceProgressVerb(t?: string): string {
   return '已读';
 }
 
+const normalizedVolumesCache = new WeakMap<Array<VolumeItem | string>, VolumeItem[]>();
+
 export function normalizeVolumes(vols?: Array<VolumeItem | string> | null): VolumeItem[] {
   if (!Array.isArray(vols)) return [];
-  return vols.map((v) =>
+  const cached = normalizedVolumesCache.get(vols);
+  if (cached) return cached;
+  const result = vols.map((v) =>
     typeof v === 'string'
-      ? { kind: '正卷', name: v.trim(), intro: '', date: '', links: [], read: false, notes: [] }
+      ? { kind: '正卷' as VolKind, name: v.trim(), intro: '', date: '', links: [], read: false, notes: [] }
       : {
-          kind: VOL_KINDS.includes(v?.kind as VolKind) ? (v.kind as VolKind) : '正卷',
+          kind: VOL_KINDS.includes(v?.kind as VolKind) ? (v.kind as VolKind) : ('正卷' as VolKind),
           name: String(v?.name || '').trim(),
           intro: String(v?.intro || '').trim(),
           date: String(v?.date || '').trim(),
@@ -224,6 +228,85 @@ export function normalizeVolumes(vols?: Array<VolumeItem | string> | null): Volu
           notes: Array.isArray(v?.notes) ? v.notes.map((n) => String(n || '').trim()).filter(Boolean) : [],
         }
   );
+  normalizedVolumesCache.set(vols, result);
+  // Also cache self so repeated normalizeVolumes(normalizeVolumes(x)) is an instant O(1) hit
+  normalizedVolumesCache.set(result, result);
+  return result;
+}
+
+interface CachedSourceStats {
+  countByKind: Record<VolKind, number>;
+  totalByKind: Record<VolKind, number>;
+  watchedTotal: number;
+  countTotal: number;
+  primaryKind: VolKind;
+  isNonMainOnly: boolean;
+}
+
+const sourceStatsCache = new WeakMap<SeriesSource, CachedSourceStats>();
+
+function getSourceStats(src: SeriesSource | null | undefined): CachedSourceStats | null {
+  if (!src || typeof src !== 'object') return null;
+  const cached = sourceStatsCache.get(src);
+  if (cached) return cached;
+
+  const vols = normalizeVolumes(src.volumes);
+  const rowCounts: Record<VolKind, number> = { 正卷: 0, 前传: 0, 后传: 0, 外传: 0, SP: 0 };
+  const readCounts: Record<VolKind, number> = { 正卷: 0, 前传: 0, 后传: 0, 外传: 0, SP: 0 };
+  for (let i = 0; i < vols.length; i++) {
+    const v = vols[i];
+    rowCounts[v.kind] += 1;
+    if (v.read) readCounts[v.kind] += 1;
+  }
+
+  const countByKind: Record<VolKind, number> = { 正卷: 0, 前传: 0, 后传: 0, 外传: 0, SP: 0 };
+  const totalByKind: Record<VolKind, number> = { 正卷: 0, 前传: 0, 后传: 0, 外传: 0, SP: 0 };
+  let watchedTotal = 0;
+  let countTotal = 0;
+  let primaryKind: VolKind = '正卷';
+  let foundPrimary = false;
+  let hasNonMain = false;
+
+  for (const k of VOL_KINDS) {
+    const c =
+      rowCounts[k] > 0
+        ? readCounts[k]
+        : src.watchedByKind && typeof src.watchedByKind === 'object' && k in src.watchedByKind
+        ? Math.max(0, Number(src.watchedByKind[k]) || 0)
+        : k === '正卷'
+        ? Math.max(0, Number(src.watched) || 0)
+        : 0;
+    const hasKindTotal = src.totalByKind && typeof src.totalByKind === 'object' && k in src.totalByKind;
+    const stored = hasKindTotal
+      ? Math.max(0, Number(src.totalByKind![k]) || 0)
+      : k === '正卷'
+      ? Math.max(0, Number(src.total) || 0)
+      : 0;
+    const t = Math.max(rowCounts[k], stored);
+    countByKind[k] = c;
+    totalByKind[k] = t;
+    watchedTotal += Math.min(t, c);
+    countTotal += t;
+    if (!foundPrimary && (t > 0 || rowCounts[k] > 0)) {
+      primaryKind = k;
+      foundPrimary = true;
+    }
+    if (k !== '正卷' && (t > 0 || rowCounts[k] > 0)) {
+      hasNonMain = true;
+    }
+  }
+
+  const hasMain = totalByKind['正卷'] > 0 || rowCounts['正卷'] > 0;
+  const computed: CachedSourceStats = {
+    countByKind,
+    totalByKind,
+    watchedTotal,
+    countTotal,
+    primaryKind,
+    isNonMainOnly: !hasMain && hasNonMain,
+  };
+  sourceStatsCache.set(src, computed);
+  return computed;
 }
 
 export function volumeLabel(kind: VolKind | string, no: number, unit = '卷'): string {
@@ -233,33 +316,33 @@ export function volumeLabel(kind: VolKind | string, no: number, unit = '卷'): s
 }
 
 export function readKindCount(src: SeriesSource | null | undefined, kind: VolKind): number {
-  const vols = normalizeVolumes(src?.volumes);
-  const kindVols = vols.filter((v) => v.kind === kind);
-  if (kindVols.length > 0) return kindVols.filter((v) => v.read).length;
-  if (src?.watchedByKind && typeof src.watchedByKind === 'object' && kind in src.watchedByKind) {
-    return Math.max(0, Number(src.watchedByKind[kind]) || 0);
-  }
-  return kind === '正卷' ? Math.max(0, Number(src?.watched) || 0) : 0;
+  const st = getSourceStats(src);
+  return st ? st.countByKind[kind] : 0;
 }
 
 export function readKindTotal(src: SeriesSource | null | undefined, kind: VolKind): number {
-  const vols = normalizeVolumes(src?.volumes);
-  const cnt = vols.filter((v) => v.kind === kind).length;
-  const hasKindTotal = src?.totalByKind && typeof src.totalByKind === 'object' && kind in src.totalByKind;
-  const stored = hasKindTotal
-    ? Math.max(0, Number(src!.totalByKind![kind]) || 0)
-    : kind === '正卷'
-    ? Math.max(0, Number(src?.total) || 0)
-    : 0;
-  return Math.max(cnt, stored);
+  const st = getSourceStats(src);
+  return st ? st.totalByKind[kind] : 0;
 }
 
 export function srcTotalWatched(src: SeriesSource | null | undefined): number {
-  return VOL_KINDS.reduce((s, k) => s + Math.min(readKindTotal(src, k), readKindCount(src, k)), 0);
+  const st = getSourceStats(src);
+  return st ? st.watchedTotal : 0;
 }
 
 export function srcTotalCount(src: SeriesSource | null | undefined): number {
-  return VOL_KINDS.reduce((s, k) => s + readKindTotal(src, k), 0);
+  const st = getSourceStats(src);
+  return st ? st.countTotal : 0;
+}
+
+export function primaryKindOfSource(src: SeriesSource | null | undefined): VolKind {
+  const st = getSourceStats(src);
+  return st ? st.primaryKind : '正卷';
+}
+
+export function isNonMainOnlySource(src: SeriesSource | null | undefined): boolean {
+  const st = getSourceStats(src);
+  return st ? st.isNonMainOnly : false;
 }
 
 export function syncLegacyWatchedFields(src: SeriesSource): SeriesSource {

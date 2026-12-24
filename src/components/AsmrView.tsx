@@ -491,7 +491,7 @@ const AsmrWorkCard: React.FC<AsmrWorkCardProps> = ({
           compact={isVeryCompactCard}
           fit="cover"
           onAspectRatio={(r) => onAspectRatio(item.id, r)}
-          className="transition-transform duration-300 ease-out will-change-transform group-hover:scale-[1.04]"
+          className="transition-transform duration-300 ease-out group-hover:scale-[1.04]"
         />
 
         {/* Top-left Status Badge */}

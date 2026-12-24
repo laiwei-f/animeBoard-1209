@@ -24,7 +24,9 @@ import {
   assignSeriesThemes,
   getSeriesTheme,
   getVolEntries,
+  isNonMainOnlySource,
   parseSeriesLevels,
+  primaryKindOfSource,
   readKindCount,
   readKindTotal,
   resolveAdaptedVolIndices,
@@ -535,6 +537,13 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
 
                                       <div className="text-[11px] text-zinc-600 flex items-center flex-wrap gap-1.5">
                                         <span className="font-medium text-zinc-700">{src.type}</span>
+                                        {isNonMainOnlySource(src) && (
+                                          <span
+                                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${DETAIL_KIND_STYLES[primaryKindOfSource(src)].badge}`}
+                                          >
+                                            {primaryKindOfSource(src)}
+                                          </span>
+                                        )}
                                         <span aria-hidden="true">·</span>
                                         <span className="font-mono-num">
                                           {verb} {w}/{tot}
@@ -579,13 +588,18 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                                         onClick={(e) => e.stopPropagation()}
                                       >
                                         <div className="flex items-center gap-1">
-                                          <button
-                                            type="button"
-                                            onClick={() => onPlusSourceKind(src.id, '正卷')}
-                                            className="px-2 py-0.5 text-[11px] font-mono-num bg-white/90 border border-zinc-200/80 hover:bg-zinc-900 hover:text-white hover:border-zinc-900 rounded text-zinc-800 transition-colors"
-                                          >
-                                            +1正卷
-                                          </button>
+                                          {(() => {
+                                            const pk = primaryKindOfSource(src);
+                                            return (
+                                              <button
+                                                type="button"
+                                                onClick={() => onPlusSourceKind(src.id, pk)}
+                                                className="px-2 py-0.5 text-[11px] font-mono-num bg-white/90 border border-zinc-200/80 hover:bg-zinc-900 hover:text-white hover:border-zinc-900 rounded text-zinc-800 transition-colors"
+                                              >
+                                                +1{pk}
+                                              </button>
+                                            );
+                                          })()}
                                           <button
                                             type="button"
                                             onClick={() => setDetailSourceId(src.id)}
@@ -1003,47 +1017,50 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
 
                     {/* Per-Kind Progress Summary */}
                     <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                      {VOL_KINDS.map((k) => {
-                        const tot = readKindTotal(detailSource, k);
-                        if (!tot && k !== '正卷') return null;
-                        const w = readKindCount(detailSource, k);
-                        const pct = tot > 0 ? Math.min(100, Math.round((w / tot) * 100)) : 0;
-                        const ks = DETAIL_KIND_STYLES[k];
-                        return (
-                          <div
-                            key={k}
-                            className={`border rounded-xl p-3 space-y-2 shadow-xs ${ks.card}`}
-                          >
-                            <div className="flex items-center justify-between text-xs gap-1">
-                              <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded border ${ks.badge}`}>
-                                {k}
-                              </span>
-                              <span className="font-mono-num font-semibold text-zinc-800">
-                                {w}/{tot}
-                                {detailSource.unit}
-                              </span>
+                      {(() => {
+                        const hasAnyKind = VOL_KINDS.some((k) => readKindTotal(detailSource, k) > 0);
+                        return VOL_KINDS.map((k) => {
+                          const tot = readKindTotal(detailSource, k);
+                          if (!tot && !(k === '正卷' && !hasAnyKind)) return null;
+                          const w = readKindCount(detailSource, k);
+                          const pct = tot > 0 ? Math.min(100, Math.round((w / tot) * 100)) : 0;
+                          const ks = DETAIL_KIND_STYLES[k];
+                          return (
+                            <div
+                              key={k}
+                              className={`border rounded-xl p-3 space-y-2 shadow-xs ${ks.card}`}
+                            >
+                              <div className="flex items-center justify-between text-xs gap-1">
+                                <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded border ${ks.badge}`}>
+                                  {k}
+                                </span>
+                                <span className="font-mono-num font-semibold text-zinc-800">
+                                  {w}/{tot}
+                                  {detailSource.unit}
+                                </span>
+                              </div>
+                              <div className="w-full h-1.5 bg-white/90 border border-zinc-200/60 rounded-full overflow-hidden">
+                                <div
+                                  className="h-full rounded-full transition-all"
+                                  style={{ width: `${pct}%`, backgroundColor: ks.bar }}
+                                />
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-mono-num text-zinc-500">{pct}%</span>
+                                {w < tot && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onPlusSourceKind(detailSource.id, k)}
+                                    className="px-2 py-0.5 text-[11px] bg-white/95 border border-zinc-200/90 rounded-md hover:bg-zinc-900 hover:text-white hover:border-zinc-900 transition-colors font-mono-num shadow-2xs"
+                                  >
+                                    +1 {k}
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                            <div className="w-full h-1.5 bg-white/90 border border-zinc-200/60 rounded-full overflow-hidden">
-                              <div
-                                className="h-full rounded-full transition-all"
-                                style={{ width: `${pct}%`, backgroundColor: ks.bar }}
-                              />
-                            </div>
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[10px] font-mono-num text-zinc-500">{pct}%</span>
-                              {w < tot && (
-                                <button
-                                  type="button"
-                                  onClick={() => onPlusSourceKind(detailSource.id, k)}
-                                  className="px-2 py-0.5 text-[11px] bg-white/95 border border-zinc-200/90 rounded-md hover:bg-zinc-900 hover:text-white hover:border-zinc-900 transition-colors font-mono-num shadow-2xs"
-                                >
-                                  +1 {k}
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        });
+                      })()}
                     </div>
 
                     {/* Volumes Grouped by Kind */}

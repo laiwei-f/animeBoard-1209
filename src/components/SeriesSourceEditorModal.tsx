@@ -8,6 +8,7 @@ import {
   normalizeStartVol,
   normalizeVolumes,
   parseSeriesLevels,
+  primaryKindOfSource,
   readKindCount,
   readKindTotal,
   SOURCE_TYPES,
@@ -106,6 +107,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
   const [draft, setDraft] = useState<SeriesSource[]>([]);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [revealedKindsById, setRevealedKindsById] = useState<Record<string, VolKind[]>>({});
+  const [newSourceKind, setNewSourceKind] = useState<VolKind>('正卷');
   const scopeKey = seriesScope || '__all__';
 
   useEffect(() => {
@@ -166,7 +168,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
     }
   });
 
-  const addNewSource = (presetSeries?: string) => {
+  const addNewSource = (presetSeries?: string, initialKind: VolKind = newSourceKind) => {
     const id = `src-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const newSrc: SeriesSource = {
       id,
@@ -176,13 +178,15 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
       status: '连载中',
       unit: '卷',
       watched: 0,
-      total: 1,
+      total: initialKind === '正卷' ? 1 : 0,
+      totalByKind: { [initialKind]: 1 },
+      watchedByKind: { [initialKind]: 0 },
       links: [],
       note: '',
-      volumes: [{ kind: '正卷', name: '', intro: '', date: '', links: [], read: false, notes: [] }],
+      volumes: [{ kind: initialKind, name: '', intro: '', date: '', links: [], read: false, notes: [] }],
     };
     setDraft((prev) => [newSrc, ...prev]);
-    setRevealedKindsById((prev) => ({ ...prev, [id]: ['正卷'] }));
+    setRevealedKindsById((prev) => ({ ...prev, [id]: [initialKind] }));
     setExpandedIds((prev) => {
       const next = new Set(prev).add(id);
       if (!editSourceId) saveEditorExpanded(scopeKey, next);
@@ -264,6 +268,31 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
   };
 
   const updateSrcVolumes = (idx: number, nextVolsRaw: VolumeItem[]) => {
+    const targetSrc = draft[idx];
+    const targetId = targetSrc?.id;
+    const prevVolsSnap = targetSrc ? normalizeVolumes(targetSrc.volumes) : [];
+    const nextVolsSnap = normalizeVolumes(nextVolsRaw);
+    if (targetId) {
+      setRevealedKindsById((prev) => {
+        const cur = prev[targetId] || [];
+        const nextList = new Set<VolKind>(cur);
+        let changed = false;
+        VOL_KINDS.forEach((k) => {
+          const prevCnt = prevVolsSnap.filter((v) => v.kind === k).length;
+          const nextCnt = nextVolsSnap.filter((v) => v.kind === k).length;
+          const prevTotal = readKindTotal(targetSrc, k);
+          if (nextCnt > 0 && !nextList.has(k)) {
+            nextList.add(k);
+            changed = true;
+          } else if (nextCnt === 0 && prevCnt > 0 && prevTotal === prevCnt && nextList.has(k)) {
+            nextList.delete(k);
+            changed = true;
+          }
+        });
+        if (!changed) return prev;
+        return { ...prev, [targetId]: VOL_KINDS.filter((k) => nextList.has(k)) };
+      });
+    }
     setDraft((prev) =>
       prev.map((item, i) => {
         if (i !== idx) return item;
@@ -443,13 +472,28 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
                 >
                   全部收起
                 </button>
-                <button
-                  type="button"
-                  onClick={() => addNewSource()}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-zinc-900 text-white rounded-lg hover:bg-zinc-800"
-                >
-                  <Plus className="w-3.5 h-3.5" /> 新增原作
-                </button>
+                <div className="inline-flex items-center rounded-lg overflow-hidden border border-zinc-900 bg-zinc-900">
+                  <select
+                    value={newSourceKind}
+                    onChange={(e) => setNewSourceKind(e.target.value as VolKind)}
+                    aria-label="新增原作初始类型"
+                    title="选择新增原作的初始类型（如正卷/外传/前传/后传/SP）"
+                    className="bg-zinc-800 text-zinc-100 text-xs px-2 py-1.5 border-r border-zinc-700 focus:outline-none cursor-pointer"
+                  >
+                    {VOL_KINDS.map((k) => (
+                      <option key={k} value={k}>
+                        {k}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => addNewSource()}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> 新增原作
+                  </button>
+                </div>
               </>
             )}
             <button
@@ -479,13 +523,26 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
           {visibleIndices.length === 0 ? (
             <div className="text-center py-12 text-xs text-zinc-400 space-y-3">
               <p>当前范围内暂无原作记录。</p>
-              <button
-                type="button"
-                onClick={() => addNewSource()}
-                className="px-3.5 py-1.5 bg-zinc-900 text-white rounded-lg hover:bg-zinc-800"
-              >
-                + 添加第一部原作
-              </button>
+              <div className="inline-flex items-center gap-2">
+                <select
+                  value={newSourceKind}
+                  onChange={(e) => setNewSourceKind(e.target.value as VolKind)}
+                  className="px-2 py-1.5 bg-white border border-zinc-200 rounded-lg text-zinc-700 text-xs focus:outline-none"
+                >
+                  {VOL_KINDS.map((k) => (
+                    <option key={k} value={k}>
+                      类型：{k}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => addNewSource()}
+                  className="px-3.5 py-1.5 bg-zinc-900 text-white rounded-lg hover:bg-zinc-800"
+                >
+                  + 添加第一部原作
+                </button>
+              </div>
             </div>
           ) : (
             visibleIndices.map((idx) => {
@@ -725,7 +782,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
                             {(() => {
                               const mainTot = readKindTotal(src, '正卷');
                               const sVol = normalizeStartVol(src.startVol);
-                              if (mainTot <= 0) return `正卷从第${sVol}${src.unit}起`;
+                              if (mainTot <= 0) return '仅对正卷编号生效';
                               return mainTot === 1
                                 ? `第${sVol}${src.unit}`
                                 : `第${sVol}~${sVol + mainTot - 1}${src.unit}`;
@@ -901,6 +958,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
                         totalCount={readKindTotal(src, '正卷')}
                         watchedCount={readKindCount(src, '正卷')}
                         startVol={src.startVol}
+                        defaultKind={primaryKindOfSource(src)}
                         onChange={(nextVols) => updateSrcVolumes(idx, nextVols)}
                         defaultOpen={Boolean(editSourceId)}
                       />

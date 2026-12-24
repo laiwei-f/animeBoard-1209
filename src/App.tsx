@@ -144,31 +144,32 @@ interface ImportCandidate {
   covers?: Array<{ coverId: string; blob: Blob }>;
 }
 
+function mergeAsmrQuickPosIntoStore(store: TrackerStore): TrackerStore {
+  const quick = loadAsmrQuickPosition();
+  if (!quick || !Array.isArray(store.pureAsmrList) || store.pureAsmrList.length === 0) {
+    return store;
+  }
+  const storeSavedAt = store.savedAt || 0;
+  if (quick.savedAt <= storeSavedAt) return store;
+  const mergedAsmr = store.pureAsmrList.map((w) => {
+    if (w.id !== quick.workId) return w;
+    const audioTracks = w.tracks.filter((t) => t.kind === 'audio');
+    const idx = audioTracks.findIndex((t) => t.id === quick.trackId);
+    if (idx < 0) return w;
+    return {
+      ...w,
+      watchedTrackIdx: idx,
+      lastPositionSec: quick.positionSec,
+      tracks: w.tracks.map((t) =>
+        t.id === quick.trackId ? { ...t, lastPositionSec: quick.positionSec } : t
+      ),
+    };
+  });
+  return { ...store, pureAsmrList: mergedAsmr };
+}
+
 export default function App() {
-  const initialStore = useMemo(() => {
-    const loaded = loadInitialStore();
-    const quick = loadAsmrQuickPosition();
-    if (!quick || !Array.isArray(loaded.pureAsmrList) || loaded.pureAsmrList.length === 0) {
-      return loaded;
-    }
-    const storeSavedAt = loaded.savedAt || 0;
-    if (quick.savedAt <= storeSavedAt) return loaded;
-    const mergedAsmr = loaded.pureAsmrList.map((w) => {
-      if (w.id !== quick.workId) return w;
-      const audioTracks = w.tracks.filter((t) => t.kind === 'audio');
-      const idx = audioTracks.findIndex((t) => t.id === quick.trackId);
-      if (idx < 0) return w;
-      return {
-        ...w,
-        watchedTrackIdx: idx,
-        lastPositionSec: quick.positionSec,
-        tracks: w.tracks.map((t) =>
-          t.id === quick.trackId ? { ...t, lastPositionSec: quick.positionSec } : t
-        ),
-      };
-    });
-    return { ...loaded, pureAsmrList: mergedAsmr };
-  }, []);
+  const initialStore = useMemo(() => mergeAsmrQuickPosIntoStore(loadInitialStore()), []);
   const [animeList, setAnimeList] = useState<AnimeItem[]>(initialStore.animeList);
   const [seriesSources, setSeriesSources] = useState<SeriesSource[]>(initialStore.seriesSources);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>(initialStore.calendarEvents);
@@ -178,6 +179,8 @@ export default function App() {
 
   // Workspace navigation & filter states
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
+  const viewModeRef = useRef<ViewMode>(viewMode);
+  viewModeRef.current = viewMode;
   const lastBoardViewRef = useRef<Exclude<ViewMode, 'manga' | 'asmr'>>('grid');
   useEffect(() => {
     if (viewMode !== 'manga' && viewMode !== 'asmr') {
@@ -189,6 +192,8 @@ export default function App() {
   const [entryKindFilter, setEntryKindFilter] = useState<EntryKindFilter>('all');
   const [seriesFilter, setSeriesFilter] = useState<string>('all');
   const [voiceActorFilters, setVoiceActorFilters] = useState<string[]>([]);
+  const voiceActorFiltersRef = useRef<string[]>(voiceActorFilters);
+  voiceActorFiltersRef.current = voiceActorFilters;
   const [voiceActorMatchMode, setVoiceActorMatchMode] = useState<'or' | 'and'>('or');
   const [vaMenuOpen, setVaMenuOpen] = useState(false);
   const [vaSearchQuery, setVaSearchQuery] = useState('');
@@ -465,27 +470,33 @@ export default function App() {
         }
 
         if (active && diskStore && !hasLocalCache) {
-          const nextAnime = diskStore.animeList;
-          const nextSources = diskStore.seriesSources || [];
-          const nextEvents = diskStore.calendarEvents || [];
-          const nextPureManga = Array.isArray(diskStore.pureMangaList) ? diskStore.pureMangaList : [];
-          const nextPureAsmr = Array.isArray(diskStore.pureAsmrList) ? diskStore.pureAsmrList : [];
+          const mergedDisk = mergeAsmrQuickPosIntoStore(diskStore);
+          const nextAnime = mergedDisk.animeList;
+          const nextSources = mergedDisk.seriesSources || [];
+          const nextEvents = mergedDisk.calendarEvents || [];
+          const nextPureManga = Array.isArray(mergedDisk.pureMangaList) ? mergedDisk.pureMangaList : [];
+          const nextPureAsmr = Array.isArray(mergedDisk.pureAsmrList) ? mergedDisk.pureAsmrList : [];
           setAnimeList(nextAnime);
           setSeriesSources(nextSources);
           setCalendarEvents(nextEvents);
           setPureMangaList(nextPureManga);
           setPureAsmrList(nextPureAsmr);
           try {
+            const savedAt = diskStore.savedAt || Date.now();
             const serialized = JSON.stringify({
               animeList: nextAnime,
               seriesSources: nextSources,
               calendarEvents: nextEvents,
               pureMangaList: nextPureManga,
               pureAsmrList: nextPureAsmr,
-              savedAt: diskStore.savedAt || Date.now(),
+              savedAt,
             });
             try {
-              localStorage.setItem(STORAGE_KEY, serialized);
+              if (invoke) {
+                localStorage.setItem(`${STORAGE_KEY}_meta`, JSON.stringify({ savedAt, inDisk: true }));
+              } else {
+                localStorage.setItem(STORAGE_KEY, serialized);
+              }
             } catch {
               // ignore quota
             }
@@ -515,11 +526,12 @@ export default function App() {
             (best.pureMangaList && best.pureMangaList.length > 0) ||
             (best.pureAsmrList && best.pureAsmrList.length > 0))
         ) {
-          setAnimeList(best.animeList);
-          setSeriesSources(best.seriesSources || []);
-          setCalendarEvents(best.calendarEvents || []);
-          setPureMangaList(Array.isArray(best.pureMangaList) ? best.pureMangaList : []);
-          setPureAsmrList(Array.isArray(best.pureAsmrList) ? best.pureAsmrList : []);
+          const mergedBest = mergeAsmrQuickPosIntoStore(best);
+          setAnimeList(mergedBest.animeList);
+          setSeriesSources(mergedBest.seriesSources || []);
+          setCalendarEvents(mergedBest.calendarEvents || []);
+          setPureMangaList(Array.isArray(mergedBest.pureMangaList) ? mergedBest.pureMangaList : []);
+          setPureAsmrList(Array.isArray(mergedBest.pureAsmrList) ? mergedBest.pureAsmrList : []);
         }
       } catch {
         // Ignore async restore failures cleanly
@@ -736,6 +748,8 @@ export default function App() {
 
   // Derived Enriched Data
   const sourceMap = useMemo(() => new Map(seriesSources.map((s) => [s.id, s])), [seriesSources]);
+  const sourceMapRef = useRef(sourceMap);
+  sourceMapRef.current = sourceMap;
 
   const enrichedAll = useMemo(() => {
     void tickVersion;
@@ -1007,196 +1021,232 @@ export default function App() {
     };
   }, [locateRequest]);
 
-  // Item Mutation Actions
+  // Item Mutation Actions (stabilized via refs so React.memo views stay isolated)
   const mutateAnime = useCallback(
     (id: string, updater: (item: AnimeItem, metrics: EnrichedAnime) => AnimeItem) => {
-      const target = animeList.find((x) => x.id === id);
+      const snap = storeSnapshotRef.current;
+      const target = snap.animeList.find((x) => x.id === id);
       if (!target) return;
-      const metrics = computeAnimeMetrics(target, sourceMap);
+      const metrics = computeAnimeMetrics(target, sourceMapRef.current);
       const updated = checkAllDoneStatus({ ...updater(target, metrics), updatedAt: Date.now() });
-      const next = animeList.map((x) => (x.id === id ? updated : x));
-      commitStore(next, seriesSources, calendarEvents);
+      const next = snap.animeList.map((x) => (x.id === id ? updated : x));
+      commitStore(next, snap.seriesSources, snap.calendarEvents);
     },
-    [animeList, seriesSources, calendarEvents, sourceMap, commitStore]
+    [commitStore]
   );
 
-  const handlePlusMain = (id: string) => {
-    mutateAnime(id, (it, m) => {
-      if (it.seasonParts && it.seasonParts.length > 0) {
-        const firstSegTot = m.progressTracks[0]?.total || it.totalEp;
-        const curFirst = Number(it.firstSegWatchedEp ?? it.watchedEp) || 0;
-        return recalcWatchedEpFromParts({ ...it, firstSegWatchedEp: Math.min(firstSegTot, curFirst + 1) });
-      }
-      return { ...it, watchedEp: Math.min(it.totalEp, (Number(it.watchedEp) || 0) + 1) };
-    });
-  };
-
-  const handleCatchUpMain = (id: string) => {
-    mutateAnime(id, (it, m) => {
-      if (it.seasonParts && it.seasonParts.length > 0) {
-        const firstSegAired = m.progressTracks[0]?.aired || 0;
-        return recalcWatchedEpFromParts({ ...it, firstSegWatchedEp: firstSegAired });
-      }
-      return { ...it, watchedEp: Math.max(it.watchedEp, m.airedEp) };
-    });
-  };
-
-  const handlePlusPart = (id: string, partIdx: number) => {
-    mutateAnime(id, (it) => {
-      const parts = (it.seasonParts || []).map((p, i) =>
-        i === partIdx - 1 ? { ...p, watchedCount: Math.min(p.epCount, (Number(p.watchedCount) || 0) + 1) } : p
-      );
-      return recalcWatchedEpFromParts({ ...it, seasonParts: parts });
-    });
-  };
-
-  const handleCatchUpPart = (id: string, partIdx: number) => {
-    mutateAnime(id, (it, m) => {
-      const tr = m.progressTracks.find((t) => t.partIdx === partIdx);
-      const parts = (it.seasonParts || []).map((p, i) =>
-        i === partIdx - 1 && tr ? { ...p, watchedCount: Math.max(p.watchedCount, tr.aired) } : p
-      );
-      return recalcWatchedEpFromParts({ ...it, seasonParts: parts });
-    });
-  };
-
-  const handlePlusTrackType = (id: string, trackKey: string) => {
-    mutateAnime(id, (it, m) => {
-      const exList = [...(it.extraEpisodes || [])];
-      let match;
-      if (trackKey.startsWith('EXTRA_')) {
-        const idx = Number(trackKey.slice(6));
-        match = m.extraEpisodes.find((ex) => ex.idx === idx);
-      } else {
-        match = m.extraEpisodes.find((ex) => ex.type === trackKey && ex.watched < ex.airedCount);
-      }
-      if (match && exList[match.idx] && match.watched < match.count) {
-        exList[match.idx] = { ...exList[match.idx], watched: Math.min(match.count, match.watched + 1) };
-      }
-      return { ...it, extraEpisodes: exList };
-    });
-  };
-
-  const handleFinishTrackType = (id: string, trackKey: string) => {
-    mutateAnime(id, (it, m) => {
-      const exList = [...(it.extraEpisodes || [])];
-      if (trackKey.startsWith('EXTRA_')) {
-        const idx = Number(trackKey.slice(6));
-        const match = m.extraEpisodes.find((ex) => ex.idx === idx);
-        if (match && exList[match.idx]) {
-          exList[match.idx] = { ...exList[match.idx], watched: Math.max(match.watched, match.airedCount) };
+  const handlePlusMain = useCallback(
+    (id: string) => {
+      mutateAnime(id, (it, m) => {
+        if (it.seasonParts && it.seasonParts.length > 0) {
+          const firstSegTot = m.progressTracks[0]?.total || it.totalEp;
+          const curFirst = Number(it.firstSegWatchedEp ?? it.watchedEp) || 0;
+          return recalcWatchedEpFromParts({ ...it, firstSegWatchedEp: Math.min(firstSegTot, curFirst + 1) });
         }
-      } else {
-        m.extraEpisodes.forEach((ex) => {
-          if (ex.type === trackKey && exList[ex.idx]) {
-            exList[ex.idx] = { ...exList[ex.idx], watched: Math.max(ex.watched, ex.airedCount) };
+        return { ...it, watchedEp: Math.min(it.totalEp, (Number(it.watchedEp) || 0) + 1) };
+      });
+    },
+    [mutateAnime]
+  );
+
+  const handleCatchUpMain = useCallback(
+    (id: string) => {
+      mutateAnime(id, (it, m) => {
+        if (it.seasonParts && it.seasonParts.length > 0) {
+          const firstSegAired = m.progressTracks[0]?.aired || 0;
+          return recalcWatchedEpFromParts({ ...it, firstSegWatchedEp: firstSegAired });
+        }
+        return { ...it, watchedEp: Math.max(it.watchedEp, m.airedEp) };
+      });
+    },
+    [mutateAnime]
+  );
+
+  const handlePlusPart = useCallback(
+    (id: string, partIdx: number) => {
+      mutateAnime(id, (it) => {
+        const parts = (it.seasonParts || []).map((p, i) =>
+          i === partIdx - 1 ? { ...p, watchedCount: Math.min(p.epCount, (Number(p.watchedCount) || 0) + 1) } : p
+        );
+        return recalcWatchedEpFromParts({ ...it, seasonParts: parts });
+      });
+    },
+    [mutateAnime]
+  );
+
+  const handleCatchUpPart = useCallback(
+    (id: string, partIdx: number) => {
+      mutateAnime(id, (it, m) => {
+        const tr = m.progressTracks.find((t) => t.partIdx === partIdx);
+        const parts = (it.seasonParts || []).map((p, i) =>
+          i === partIdx - 1 && tr ? { ...p, watchedCount: Math.max(p.watchedCount, tr.aired) } : p
+        );
+        return recalcWatchedEpFromParts({ ...it, seasonParts: parts });
+      });
+    },
+    [mutateAnime]
+  );
+
+  const handlePlusTrackType = useCallback(
+    (id: string, trackKey: string) => {
+      mutateAnime(id, (it, m) => {
+        const exList = [...(it.extraEpisodes || [])];
+        let match;
+        if (trackKey.startsWith('EXTRA_')) {
+          const idx = Number(trackKey.slice(6));
+          match = m.extraEpisodes.find((ex) => ex.idx === idx);
+        } else {
+          match = m.extraEpisodes.find((ex) => ex.type === trackKey && ex.watched < ex.airedCount);
+        }
+        if (match && exList[match.idx] && match.watched < match.count) {
+          exList[match.idx] = { ...exList[match.idx], watched: Math.min(match.count, match.watched + 1) };
+        }
+        return { ...it, extraEpisodes: exList };
+      });
+    },
+    [mutateAnime]
+  );
+
+  const handleFinishTrackType = useCallback(
+    (id: string, trackKey: string) => {
+      mutateAnime(id, (it, m) => {
+        const exList = [...(it.extraEpisodes || [])];
+        if (trackKey.startsWith('EXTRA_')) {
+          const idx = Number(trackKey.slice(6));
+          const match = m.extraEpisodes.find((ex) => ex.idx === idx);
+          if (match && exList[match.idx]) {
+            exList[match.idx] = { ...exList[match.idx], watched: Math.max(match.watched, match.airedCount) };
           }
-        });
-      }
-      return { ...it, extraEpisodes: exList };
-    });
-  };
+        } else {
+          m.extraEpisodes.forEach((ex) => {
+            if (ex.type === trackKey && exList[ex.idx]) {
+              exList[ex.idx] = { ...exList[ex.idx], watched: Math.max(ex.watched, ex.airedCount) };
+            }
+          });
+        }
+        return { ...it, extraEpisodes: exList };
+      });
+    },
+    [mutateAnime]
+  );
 
-  const handleToggleExtra = (id: string, exIdx: number) => {
-    mutateAnime(id, (it) => {
-      const exList = [...(it.extraEpisodes || [])];
-      const ex = exList[exIdx];
-      if (!ex) return it;
-      const cnt = Math.max(1, Number(ex.count) || 1);
-      const curW = Math.max(0, Number(ex.watched) || 0);
-      exList[exIdx] = { ...ex, watched: curW >= cnt ? 0 : curW + 1 };
-      return { ...it, extraEpisodes: exList };
-    });
-  };
+  const handleToggleExtra = useCallback(
+    (id: string, exIdx: number) => {
+      mutateAnime(id, (it) => {
+        const exList = [...(it.extraEpisodes || [])];
+        const ex = exList[exIdx];
+        if (!ex) return it;
+        const cnt = Math.max(1, Number(ex.count) || 1);
+        const curW = Math.max(0, Number(ex.watched) || 0);
+        exList[exIdx] = { ...ex, watched: curW >= cnt ? 0 : curW + 1 };
+        return { ...it, extraEpisodes: exList };
+      });
+    },
+    [mutateAnime]
+  );
 
-  const handlePlusLit = (id: string, litKey: 'primary' | 'manga') => {
-    mutateAnime(id, (it) => {
-      if (litKey === 'manga') {
-        const tot = Math.max(1, Number(it.litMangaTotalCount) || 1);
-        return { ...it, litMangaWatchedCount: Math.min(tot, (Number(it.litMangaWatchedCount) || 0) + 1) };
-      }
-      const tot = Math.max(1, Number(it.litTotalCount) || 1);
-      const nextW = Math.min(tot, (Number(it.litWatchedCount) || 0) + 1);
-      return { ...it, litWatchedCount: nextW, watchedEp: nextW };
-    });
-  };
+  const handlePlusLit = useCallback(
+    (id: string, litKey: 'primary' | 'manga') => {
+      mutateAnime(id, (it) => {
+        if (litKey === 'manga') {
+          const tot = Math.max(1, Number(it.litMangaTotalCount) || 1);
+          return { ...it, litMangaWatchedCount: Math.min(tot, (Number(it.litMangaWatchedCount) || 0) + 1) };
+        }
+        const tot = Math.max(1, Number(it.litTotalCount) || 1);
+        const nextW = Math.min(tot, (Number(it.litWatchedCount) || 0) + 1);
+        return { ...it, litWatchedCount: nextW, watchedEp: nextW };
+      });
+    },
+    [mutateAnime]
+  );
 
-  const handleFinishLit = (id: string, litKey: 'primary' | 'manga') => {
-    mutateAnime(id, (it) => {
-      if (litKey === 'manga') {
-        const tot = Math.max(1, Number(it.litMangaTotalCount) || 1);
-        return { ...it, litMangaWatchedCount: tot };
-      }
-      const tot = Math.max(1, Number(it.litTotalCount) || 1);
-      return { ...it, litWatchedCount: tot, watchedEp: tot };
-    });
-  };
+  const handleFinishLit = useCallback(
+    (id: string, litKey: 'primary' | 'manga') => {
+      mutateAnime(id, (it) => {
+        if (litKey === 'manga') {
+          const tot = Math.max(1, Number(it.litMangaTotalCount) || 1);
+          return { ...it, litMangaWatchedCount: tot };
+        }
+        const tot = Math.max(1, Number(it.litTotalCount) || 1);
+        return { ...it, litWatchedCount: tot, watchedEp: tot };
+      });
+    },
+    [mutateAnime]
+  );
 
-  const handleSetWatchedEp = (id: string, nextWatched: number) => {
-    mutateAnime(id, (it) => {
-      const clamped = Math.min(it.totalEp, Math.max(0, nextWatched));
-      return { ...it, watchedEp: clamped, firstSegWatchedEp: clamped };
-    });
-  };
+  const handleSetWatchedEp = useCallback(
+    (id: string, nextWatched: number) => {
+      mutateAnime(id, (it) => {
+        const clamped = Math.min(it.totalEp, Math.max(0, nextWatched));
+        return { ...it, watchedEp: clamped, firstSegWatchedEp: clamped };
+      });
+    },
+    [mutateAnime]
+  );
 
-  const handleUpdateEpisodeInfo = (
-    animeId: string,
-    epNo: number,
-    updater: (prev: EpisodeInfo) => EpisodeInfo
-  ) => {
-    mutateAnime(animeId, (it) => {
-      const list = Array.isArray(it.episodes) ? [...it.episodes] : [];
-      const idx = list.findIndex((e) => Number(e.epNo) === epNo);
-      const base: EpisodeInfo =
-        idx >= 0 ? list[idx] : { epNo, title: '', intro: '', links: [], notes: [] };
-      const updated = updater(base);
-      if (idx >= 0) list[idx] = updated;
-      else list.push(updated);
-      return { ...it, episodes: list };
-    });
-  };
+  const handleUpdateEpisodeInfo = useCallback(
+    (animeId: string, epNo: number, updater: (prev: EpisodeInfo) => EpisodeInfo) => {
+      mutateAnime(animeId, (it) => {
+        const list = Array.isArray(it.episodes) ? [...it.episodes] : [];
+        const idx = list.findIndex((e) => Number(e.epNo) === epNo);
+        const base: EpisodeInfo =
+          idx >= 0 ? list[idx] : { epNo, title: '', intro: '', links: [], notes: [] };
+        const updated = updater(base);
+        if (idx >= 0) list[idx] = updated;
+        else list.push(updated);
+        return { ...it, episodes: list };
+      });
+    },
+    [mutateAnime]
+  );
 
-  const handleSetExtraWatched = (animeId: string, extraIdx: number, nextWatched: number) => {
-    mutateAnime(animeId, (it) => {
-      const exList = [...(it.extraEpisodes || [])];
-      const ex = exList[extraIdx];
-      if (!ex) return it;
-      const cnt = Math.max(1, Number(ex.count) || 1);
-      const clamped = Math.min(cnt, Math.max(0, nextWatched));
-      exList[extraIdx] = { ...ex, watched: clamped };
-      return { ...it, extraEpisodes: exList };
-    });
-  };
+  const handleSetExtraWatched = useCallback(
+    (animeId: string, extraIdx: number, nextWatched: number) => {
+      mutateAnime(animeId, (it) => {
+        const exList = [...(it.extraEpisodes || [])];
+        const ex = exList[extraIdx];
+        if (!ex) return it;
+        const cnt = Math.max(1, Number(ex.count) || 1);
+        const clamped = Math.min(cnt, Math.max(0, nextWatched));
+        exList[extraIdx] = { ...ex, watched: clamped };
+        return { ...it, extraEpisodes: exList };
+      });
+    },
+    [mutateAnime]
+  );
 
-  const handleUpdateExtraEpisodeDetail = (
-    animeId: string,
-    extraIdx: number,
-    subIdx: number,
-    updater: (prev: ExtraEpisodeDetail) => ExtraEpisodeDetail
-  ) => {
-    mutateAnime(animeId, (it) => {
-      const exList = [...(it.extraEpisodes || [])];
-      const ex = exList[extraIdx];
-      if (!ex) return it;
-      const cnt = Math.max(1, Number(ex.count) || 1);
-      const curDetails = { ...(ex.episodeDetails || {}) };
-      const existing = curDetails[subIdx];
-      const base: ExtraEpisodeDetail = existing || {
-        title: cnt === 1 && subIdx === 0 ? String(ex.title || '') : '',
-        intro: '',
-        links: [],
-        notes: [],
-      };
-      const updated = updater(base);
-      curDetails[subIdx] = updated;
-      exList[extraIdx] = {
-        ...ex,
-        ...(cnt === 1 && subIdx === 0 ? { title: updated.title } : {}),
-        episodeDetails: curDetails,
-      };
-      return { ...it, extraEpisodes: exList };
-    });
-  };
+  const handleUpdateExtraEpisodeDetail = useCallback(
+    (
+      animeId: string,
+      extraIdx: number,
+      subIdx: number,
+      updater: (prev: ExtraEpisodeDetail) => ExtraEpisodeDetail
+    ) => {
+      mutateAnime(animeId, (it) => {
+        const exList = [...(it.extraEpisodes || [])];
+        const ex = exList[extraIdx];
+        if (!ex) return it;
+        const cnt = Math.max(1, Number(ex.count) || 1);
+        const curDetails = { ...(ex.episodeDetails || {}) };
+        const existing = curDetails[subIdx];
+        const base: ExtraEpisodeDetail = existing || {
+          title: cnt === 1 && subIdx === 0 ? String(ex.title || '') : '',
+          intro: '',
+          links: [],
+          notes: [],
+        };
+        const updated = updater(base);
+        curDetails[subIdx] = updated;
+        exList[extraIdx] = {
+          ...ex,
+          ...(cnt === 1 && subIdx === 0 ? { title: updated.title } : {}),
+          episodeDetails: curDetails,
+        };
+        return { ...it, extraEpisodes: exList };
+      });
+    },
+    [mutateAnime]
+  );
 
   // Series Source Mutations
   const handlePlusSourceKind = (srcId: string, kind: VolKind) => {
@@ -1236,15 +1286,16 @@ export default function App() {
     commitStore(animeList, copy, calendarEvents);
   };
 
-  const handleJumpSource = (sourceId: string, sourceTitle: string, animeId?: string) => {
+  const handleJumpSource = useCallback((sourceId: string, sourceTitle: string, animeId?: string) => {
+    const sources = storeSnapshotRef.current.seriesSources;
     const found =
-      seriesSources.find((s) => s.id === sourceId) ||
-      seriesSources.find((s) => s.title === sourceTitle) ||
+      sources.find((s) => s.id === sourceId) ||
+      sources.find((s) => s.title === sourceTitle) ||
       null;
     setShelfInitialDetailId(found ? found.id : null);
     setShelfInitialPreviewAnimeId(animeId || null);
     setShelfOpen(true);
-  };
+  }, []);
 
   // Export & Import Backup (pure JSON + optional full ZIP archive with local cover images)
   const buildBackupPayload = async () => {
@@ -2142,6 +2193,190 @@ export default function App() {
     showToast(exists ? `已更新「${savedItem.title}」` : `已添加「${savedItem.title}」`);
   };
 
+  // Stable callbacks for React.memo-wrapped Sidebar, Views, InspectorPanel, and AsmrMiniPlayer
+  const handleExportRef = useRef(handleExport);
+  handleExportRef.current = handleExport;
+  const handleExportZipRef = useRef(handleExportZip);
+  handleExportZipRef.current = handleExportZip;
+  const handleImportFileRef = useRef(handleImportFile);
+  handleImportFileRef.current = handleImportFile;
+
+  const handleSidebarSelectFilter = useCallback((f: FilterStatus) => {
+    if (viewModeRef.current === 'manga' || viewModeRef.current === 'asmr') setViewMode('grid');
+    setCurrentFilter(f);
+    setSeriesFilter('all');
+  }, []);
+  const handleMobileSidebarSelectFilter = useCallback((f: FilterStatus) => {
+    if (viewModeRef.current === 'manga' || viewModeRef.current === 'asmr') setViewMode('grid');
+    setCurrentFilter(f);
+    setMobileSidebarOpen(false);
+  }, []);
+  const handleSidebarSelectEntryKind = useCallback((k: EntryKindFilter) => {
+    if (viewModeRef.current === 'manga' || viewModeRef.current === 'asmr') setViewMode('grid');
+    setEntryKindFilter(k);
+  }, []);
+  const handleMobileSidebarSelectEntryKind = useCallback((k: EntryKindFilter) => {
+    if (viewModeRef.current === 'manga' || viewModeRef.current === 'asmr') setViewMode('grid');
+    setEntryKindFilter(k);
+    setMobileSidebarOpen(false);
+  }, []);
+  const handleSidebarToggleSeriesOnly = useCallback(() => {
+    if (viewModeRef.current === 'manga' || viewModeRef.current === 'asmr') setViewMode('grid');
+    setSeriesOnly((v) => !v);
+  }, []);
+  const handleSidebarToggleVoiceActor = useCallback(
+    (va: string) => {
+      if (viewModeRef.current === 'manga' || viewModeRef.current === 'asmr') setViewMode('grid');
+      toggleVoiceActorFilter(va);
+    },
+    [toggleVoiceActorFilter]
+  );
+  const handleSidebarClearVoiceActors = useCallback(() => setVoiceActorFilters([]), []);
+  const handleSidebarToggleYear = useCallback(
+    (y: string) => {
+      if (viewModeRef.current === 'manga' || viewModeRef.current === 'asmr') setViewMode('grid');
+      toggleYearFilter(y);
+    },
+    [toggleYearFilter]
+  );
+  const handleSidebarClearYears = useCallback(() => setYearFilters([]), []);
+  const handleSelectPureMangaView = useCallback(() => setViewMode('manga'), []);
+  const handleMobileSelectPureMangaView = useCallback(() => {
+    setViewMode('manga');
+    setMobileSidebarOpen(false);
+  }, []);
+  const handleSelectAsmrView = useCallback(() => setViewMode('asmr'), []);
+  const handleMobileSelectAsmrView = useCallback(() => {
+    setViewMode('asmr');
+    setMobileSidebarOpen(false);
+  }, []);
+  const handleOpenShelf = useCallback(() => {
+    setShelfInitialDetailId(null);
+    setShelfOpen(true);
+  }, []);
+  const handleMobileOpenShelf = useCallback(() => {
+    setMobileSidebarOpen(false);
+    setShelfInitialDetailId(null);
+    setShelfOpen(true);
+  }, []);
+  const handleOpenCalendar = useCallback(() => setCalendarOpen(true), []);
+  const handleMobileOpenCalendar = useCallback(() => {
+    setMobileSidebarOpen(false);
+    setCalendarOpen(true);
+  }, []);
+  const handleOpenSourceManager = useCallback(
+    () => setSourceEditorState({ open: true, seriesScope: null, editSourceId: null }),
+    []
+  );
+  const handleMobileOpenSourceManager = useCallback(() => {
+    setMobileSidebarOpen(false);
+    setSourceEditorState({ open: true, seriesScope: null, editSourceId: null });
+  }, []);
+  const handleOpenLocalSettings = useCallback(() => setLocalSettingsOpen(true), []);
+  const handleMobileOpenLocalSettings = useCallback(() => {
+    setMobileSidebarOpen(false);
+    setLocalSettingsOpen(true);
+  }, []);
+  const handleOpenCacheClean = useCallback(() => setCacheCleanOpen(true), []);
+  const handleMobileOpenCacheClean = useCallback(() => {
+    setMobileSidebarOpen(false);
+    setCacheCleanOpen(true);
+  }, []);
+  const handleExportStable = useCallback(() => {
+    void handleExportRef.current();
+  }, []);
+  const handleExportZipStable = useCallback(() => {
+    void handleExportZipRef.current();
+  }, []);
+  const handleImportFileStable = useCallback((file: File) => {
+    void handleImportFileRef.current(file);
+  }, []);
+  const handleOpenResetDemo = useCallback(() => setPendingResetDemo(true), []);
+  const handleOpenWipeModal = useCallback(() => setWipeOpen(true), []);
+  const handleRefreshSync = useCallback(() => {
+    setNowFormatted(getNowFormatted());
+    setTickVersion((v) => v + 1);
+    showToast('已刷新当前时间与播映排期');
+  }, [showToast]);
+  const handleCollapseDesktopSidebar = useCallback(() => setLeftSidebarOpen(false), []);
+  const handleCloseMobileSidebar = useCallback(() => setMobileSidebarOpen(false), []);
+
+  const handleClearAsmrExternalOpenWorkId = useCallback(() => setAsmrExternalOpenWorkId(null), []);
+  const handlePlayAsmrTrackFromView = useCallback(
+    (work: PureAsmrItem, track: AsmrTrackItem) => {
+      void startPlayAsmrTrack(work, track);
+    },
+    [startPlayAsmrTrack]
+  );
+  const handleOpenAsmrWorkDetailFromPlayer = useCallback(() => {
+    const workId = asmrActiveRef.current?.workId;
+    if (!workId) return;
+    setViewMode('asmr');
+    setAsmrExternalOpenWorkId(workId);
+  }, []);
+
+  const handleSelectAnimeOnly = useCallback((id: string) => setSelectedId(id), []);
+  const handleSelectAndOpenDetail = useCallback((id: string) => {
+    setSelectedId(id);
+    setRightInspectorOpen(true);
+    setMobileInspectorOpen(true);
+  }, []);
+  const handleTableSelectAnime = useCallback((id: string, openEpTab?: boolean) => {
+    setSelectedId(id);
+    if (openEpTab) setInspectorTab('episodes');
+    setRightInspectorOpen(true);
+    setMobileInspectorOpen(true);
+  }, []);
+  const handleEditAnime = useCallback(
+    (item: EnrichedAnime, options?: { focusSection?: 'extras' }) =>
+      setFormPreset({ mode: 'edit', item, focusSection: options?.focusSection }),
+    []
+  );
+  const handleDeleteAnimeRequest = useCallback((item: EnrichedAnime) => setPendingDeleteItem(item), []);
+  const handleAddSubSpinoff = useCallback(
+    (item: EnrichedAnime) =>
+      setFormPreset({
+        mode: 'create',
+        presetSeriesName: item.seriesName || item.title,
+        presetParentAnimeId: item.id,
+        presetEntryKind: item.entryKind === 'spinoff' ? 'sub_spinoff' : 'spinoff',
+      }),
+    []
+  );
+  const handleAddPart = useCallback(
+    (sName: string) =>
+      setFormPreset({
+        mode: 'create',
+        presetSeriesName: sName,
+        presetEntryKind: 'main',
+      }),
+    []
+  );
+  const handleOpenSeriesSourceModal = useCallback(
+    (sName: string) => setSourceEditorState({ open: true, seriesScope: sName, editSourceId: null }),
+    []
+  );
+  const handleFilterBySeries = useCallback((sName: string) => setSeriesFilter(sName), []);
+  const handleFilterByVoiceActorDesktop = useCallback(
+    (va: string) => {
+      const exists = voiceActorFiltersRef.current.includes(va);
+      toggleVoiceActorFilter(va);
+      showToast(exists ? `已取消筛选声优「${va}」` : `已加入声优筛选「${va}」`);
+    },
+    [toggleVoiceActorFilter, showToast]
+  );
+  const handleFilterByVoiceActorMobile = useCallback(
+    (va: string) => {
+      const exists = voiceActorFiltersRef.current.includes(va);
+      toggleVoiceActorFilter(va);
+      setMobileInspectorOpen(false);
+      showToast(exists ? `已取消筛选声优「${va}」` : `已加入声优筛选「${va}」`);
+    },
+    [toggleVoiceActorFilter, showToast]
+  );
+  const handleCollapseDesktopInspector = useCallback(() => setRightInspectorOpen(false), []);
+  const handleCloseMobileInspector = useCallback(() => setMobileInspectorOpen(false), []);
+
   return (
     <PlayerProvider localOpenMode={localOpenMode} openerCfg={openerCfg} onToast={showToast}>
       <div className="h-screen w-screen overflow-hidden bg-[#f8f8f7] text-zinc-900 flex flex-col lg:flex-row">
@@ -2152,62 +2387,37 @@ export default function App() {
             stats={stats}
             activeViewMode={viewMode}
             currentFilter={currentFilter}
-            onSelectFilter={(f) => {
-              if (viewMode === 'manga' || viewMode === 'asmr') setViewMode('grid');
-              setCurrentFilter(f);
-              setSeriesFilter('all');
-            }}
+            onSelectFilter={handleSidebarSelectFilter}
             entryKindFilter={entryKindFilter}
-            onSelectEntryKind={(k) => {
-              if (viewMode === 'manga' || viewMode === 'asmr') setViewMode('grid');
-              setEntryKindFilter(k);
-            }}
+            onSelectEntryKind={handleSidebarSelectEntryKind}
             seriesOnly={seriesOnly}
-            onToggleSeriesOnly={() => {
-              if (viewMode === 'manga' || viewMode === 'asmr') setViewMode('grid');
-              setSeriesOnly((v) => !v);
-            }}
+            onToggleSeriesOnly={handleSidebarToggleSeriesOnly}
             voiceActors={voiceActorStats}
             voiceActorFilters={voiceActorFilters}
             voiceActorMatchMode={voiceActorMatchMode}
-            onToggleVoiceActor={(va) => {
-              if (viewMode === 'manga' || viewMode === 'asmr') setViewMode('grid');
-              toggleVoiceActorFilter(va);
-            }}
+            onToggleVoiceActor={handleSidebarToggleVoiceActor}
             onChangeVoiceActorMatchMode={setVoiceActorMatchMode}
-            onClearVoiceActors={() => setVoiceActorFilters([])}
+            onClearVoiceActors={handleSidebarClearVoiceActors}
             years={yearStats}
             yearFilters={yearFilters}
-            onToggleYear={(y) => {
-              if (viewMode === 'manga' || viewMode === 'asmr') setViewMode('grid');
-              toggleYearFilter(y);
-            }}
-            onClearYears={() => setYearFilters([])}
-            onSelectPureManga={() => setViewMode('manga')}
-            onSelectAsmr={() => setViewMode('asmr')}
-            onOpenShelf={() => {
-              setShelfInitialDetailId(null);
-              setShelfOpen(true);
-            }}
-            onOpenCalendar={() => setCalendarOpen(true)}
-            onOpenSourceManager={() =>
-              setSourceEditorState({ open: true, seriesScope: null, editSourceId: null })
-            }
-            onOpenLocalSettings={() => setLocalSettingsOpen(true)}
-            onOpenCacheClean={() => setCacheCleanOpen(true)}
-            onExport={() => void handleExport()}
-            onExportZip={() => void handleExportZip()}
-            onImportFile={(file) => void handleImportFile(file)}
+            onToggleYear={handleSidebarToggleYear}
+            onClearYears={handleSidebarClearYears}
+            onSelectPureManga={handleSelectPureMangaView}
+            onSelectAsmr={handleSelectAsmrView}
+            onOpenShelf={handleOpenShelf}
+            onOpenCalendar={handleOpenCalendar}
+            onOpenSourceManager={handleOpenSourceManager}
+            onOpenLocalSettings={handleOpenLocalSettings}
+            onOpenCacheClean={handleOpenCacheClean}
+            onExport={handleExportStable}
+            onExportZip={handleExportZipStable}
+            onImportFile={handleImportFileStable}
             onUndo={handleUndo}
             canUndo={undoStack.length > 0}
-            onResetDemo={() => setPendingResetDemo(true)}
-            onOpenWipeModal={() => setWipeOpen(true)}
-            onRefreshSync={() => {
-              setNowFormatted(getNowFormatted());
-              setTickVersion((v) => v + 1);
-              showToast('已刷新当前时间与播映排期');
-            }}
-            onCollapseSidebar={() => setLeftSidebarOpen(false)}
+            onResetDemo={handleOpenResetDemo}
+            onOpenWipeModal={handleOpenWipeModal}
+            onRefreshSync={handleRefreshSync}
+            onCollapseSidebar={handleCollapseDesktopSidebar}
             onToast={showToast}
           />
         </div>
@@ -2217,87 +2427,44 @@ export default function App() {
       {mobileSidebarOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/40 lg:hidden flex"
-          onClick={() => setMobileSidebarOpen(false)}
+          onClick={handleCloseMobileSidebar}
         >
           <div onClick={(e) => e.stopPropagation()} className="h-full">
             <Sidebar
               stats={stats}
               activeViewMode={viewMode}
               currentFilter={currentFilter}
-              onSelectFilter={(f) => {
-                if (viewMode === 'manga' || viewMode === 'asmr') setViewMode('grid');
-                setCurrentFilter(f);
-                setMobileSidebarOpen(false);
-              }}
+              onSelectFilter={handleMobileSidebarSelectFilter}
               entryKindFilter={entryKindFilter}
-              onSelectEntryKind={(k) => {
-                if (viewMode === 'manga' || viewMode === 'asmr') setViewMode('grid');
-                setEntryKindFilter(k);
-                setMobileSidebarOpen(false);
-              }}
+              onSelectEntryKind={handleMobileSidebarSelectEntryKind}
               seriesOnly={seriesOnly}
-              onToggleSeriesOnly={() => {
-                if (viewMode === 'manga' || viewMode === 'asmr') setViewMode('grid');
-                setSeriesOnly((v) => !v);
-              }}
+              onToggleSeriesOnly={handleSidebarToggleSeriesOnly}
               voiceActors={voiceActorStats}
               voiceActorFilters={voiceActorFilters}
               voiceActorMatchMode={voiceActorMatchMode}
-              onToggleVoiceActor={(va) => {
-                if (viewMode === 'manga' || viewMode === 'asmr') setViewMode('grid');
-                toggleVoiceActorFilter(va);
-              }}
+              onToggleVoiceActor={handleSidebarToggleVoiceActor}
               onChangeVoiceActorMatchMode={setVoiceActorMatchMode}
-              onClearVoiceActors={() => setVoiceActorFilters([])}
+              onClearVoiceActors={handleSidebarClearVoiceActors}
               years={yearStats}
               yearFilters={yearFilters}
-              onToggleYear={(y) => {
-                if (viewMode === 'manga' || viewMode === 'asmr') setViewMode('grid');
-                toggleYearFilter(y);
-              }}
-              onClearYears={() => setYearFilters([])}
-              onSelectPureManga={() => {
-                setViewMode('manga');
-                setMobileSidebarOpen(false);
-              }}
-              onSelectAsmr={() => {
-                setViewMode('asmr');
-                setMobileSidebarOpen(false);
-              }}
-              onOpenShelf={() => {
-                setMobileSidebarOpen(false);
-                setShelfInitialDetailId(null);
-                setShelfOpen(true);
-              }}
-              onOpenCalendar={() => {
-                setMobileSidebarOpen(false);
-                setCalendarOpen(true);
-              }}
-              onOpenSourceManager={() => {
-                setMobileSidebarOpen(false);
-                setSourceEditorState({ open: true, seriesScope: null, editSourceId: null });
-              }}
-              onOpenLocalSettings={() => {
-                setMobileSidebarOpen(false);
-                setLocalSettingsOpen(true);
-              }}
-              onOpenCacheClean={() => {
-                setMobileSidebarOpen(false);
-                setCacheCleanOpen(true);
-              }}
-              onExport={() => void handleExport()}
-              onExportZip={() => void handleExportZip()}
-              onImportFile={(file) => void handleImportFile(file)}
+              onToggleYear={handleSidebarToggleYear}
+              onClearYears={handleSidebarClearYears}
+              onSelectPureManga={handleMobileSelectPureMangaView}
+              onSelectAsmr={handleMobileSelectAsmrView}
+              onOpenShelf={handleMobileOpenShelf}
+              onOpenCalendar={handleMobileOpenCalendar}
+              onOpenSourceManager={handleMobileOpenSourceManager}
+              onOpenLocalSettings={handleMobileOpenLocalSettings}
+              onOpenCacheClean={handleMobileOpenCacheClean}
+              onExport={handleExportStable}
+              onExportZip={handleExportZipStable}
+              onImportFile={handleImportFileStable}
               onUndo={handleUndo}
               canUndo={undoStack.length > 0}
-              onResetDemo={() => setPendingResetDemo(true)}
-              onOpenWipeModal={() => setWipeOpen(true)}
-              onRefreshSync={() => {
-                setNowFormatted(getNowFormatted());
-                setTickVersion((v) => v + 1);
-                showToast('已刷新当前时间与播映排期');
-              }}
-              onCollapseSidebar={() => setMobileSidebarOpen(false)}
+              onResetDemo={handleOpenResetDemo}
+              onOpenWipeModal={handleOpenWipeModal}
+              onRefreshSync={handleRefreshSync}
+              onCollapseSidebar={handleCloseMobileSidebar}
               onToast={showToast}
             />
           </div>
@@ -2932,12 +3099,12 @@ export default function App() {
               activeTrackId={asmrActive?.trackId}
               isPlaying={asmrPlaying}
               externalOpenWorkId={asmrExternalOpenWorkId}
-              onClearExternalOpenWorkId={() => setAsmrExternalOpenWorkId(null)}
+              onClearExternalOpenWorkId={handleClearAsmrExternalOpenWorkId}
               onAddItem={handleAddAsmr}
               onUpdateItem={handleUpdateAsmr}
               onBatchUpdateItems={handleBatchUpdateAsmr}
               onDeleteItem={handleDeleteAsmr}
-              onPlayTrack={(work, track) => void startPlayAsmrTrack(work, track)}
+              onPlayTrack={handlePlayAsmrTrackFromView}
               onTogglePlay={handleToggleAsmrPlay}
               onToast={showToast}
             />
@@ -2958,17 +3125,9 @@ export default function App() {
               selectedId={selectedItem?.id || ''}
               locatedId={locatedAnimeId}
               locateRequest={locateRequest}
-              onSelect={(id) => {
-                setSelectedId(id);
-                setRightInspectorOpen(true);
-                setMobileInspectorOpen(true);
-              }}
-              onOpenDetail={(id) => {
-                setSelectedId(id);
-                setRightInspectorOpen(true);
-                setMobileInspectorOpen(true);
-              }}
-              onEdit={(item) => setFormPreset({ mode: 'edit', item })}
+              onSelect={handleSelectAndOpenDetail}
+              onOpenDetail={handleSelectAndOpenDetail}
+              onEdit={handleEditAnime}
               onPlusMain={handlePlusMain}
               onPlusLit={handlePlusLit}
               verticalShowcase={verticalShowcase}
@@ -2981,13 +3140,9 @@ export default function App() {
               items={displayedItems}
               selectedId={selectedItem?.id || ''}
               locatedId={locatedAnimeId}
-              onSelect={(id) => setSelectedId(id)}
-              onOpenDetail={(id) => {
-                setSelectedId(id);
-                setRightInspectorOpen(true);
-                setMobileInspectorOpen(true);
-              }}
-              onEdit={(item) => setFormPreset({ mode: 'edit', item })}
+              onSelect={handleSelectAnimeOnly}
+              onOpenDetail={handleSelectAndOpenDetail}
+              onEdit={handleEditAnime}
               onPlusMain={handlePlusMain}
               onPlusLit={handlePlusLit}
               localOpenMode={localOpenMode}
@@ -3003,33 +3158,14 @@ export default function App() {
               seriesFilter={seriesFilter}
               localOpenMode={localOpenMode}
               openerCfg={openerCfg}
-              onSelect={(id) => setSelectedId(id)}
-              onOpenDetail={(id) => {
-                setSelectedId(id);
-                setRightInspectorOpen(true);
-                setMobileInspectorOpen(true);
-              }}
-              onEdit={(item) => setFormPreset({ mode: 'edit', item })}
-              onAddSubSpinoff={(item) =>
-                setFormPreset({
-                  mode: 'create',
-                  presetSeriesName: item.seriesName || item.title,
-                  presetParentAnimeId: item.id,
-                  presetEntryKind: item.entryKind === 'spinoff' ? 'sub_spinoff' : 'spinoff',
-                })
-              }
-              onAddPart={(sName) =>
-                setFormPreset({
-                  mode: 'create',
-                  presetSeriesName: sName,
-                  presetEntryKind: 'main',
-                })
-              }
+              onSelect={handleSelectAnimeOnly}
+              onOpenDetail={handleSelectAndOpenDetail}
+              onEdit={handleEditAnime}
+              onAddSubSpinoff={handleAddSubSpinoff}
+              onAddPart={handleAddPart}
               onPlusMain={handlePlusMain}
               onPlusLit={handlePlusLit}
-              onOpenSeriesSourceModal={(sName) =>
-                setSourceEditorState({ open: true, seriesScope: sName, editSourceId: null })
-              }
+              onOpenSeriesSourceModal={handleOpenSeriesSourceModal}
               onJumpSource={handleJumpSource}
               onToast={showToast}
             />
@@ -3045,32 +3181,12 @@ export default function App() {
               nowFormatted={nowFormatted}
               localOpenMode={localOpenMode}
               openerCfg={openerCfg}
-              onSelect={(id, openEpTab) => {
-                setSelectedId(id);
-                if (openEpTab) {
-                  setInspectorTab('episodes');
-                }
-                setRightInspectorOpen(true);
-                setMobileInspectorOpen(true);
-              }}
-              onEdit={(item) => setFormPreset({ mode: 'edit', item })}
-              onDelete={(item) => setPendingDeleteItem(item)}
-              onAddSubSpinoff={(item) =>
-                setFormPreset({
-                  mode: 'create',
-                  presetSeriesName: item.seriesName || item.title,
-                  presetParentAnimeId: item.id,
-                  presetEntryKind: item.entryKind === 'spinoff' ? 'sub_spinoff' : 'spinoff',
-                })
-              }
-              onAddPart={(sName) =>
-                setFormPreset({
-                  mode: 'create',
-                  presetSeriesName: sName,
-                  presetEntryKind: 'main',
-                })
-              }
-              onFilterBySeries={(sName) => setSeriesFilter(sName)}
+              onSelect={handleTableSelectAnime}
+              onEdit={handleEditAnime}
+              onDelete={handleDeleteAnimeRequest}
+              onAddSubSpinoff={handleAddSubSpinoff}
+              onAddPart={handleAddPart}
+              onFilterBySeries={handleFilterBySeries}
               onPlusMain={handlePlusMain}
               onCatchUpMain={handleCatchUpMain}
               onPlusPart={handlePlusPart}
@@ -3079,9 +3195,7 @@ export default function App() {
               onFinishTrackType={handleFinishTrackType}
               onPlusLit={handlePlusLit}
               onFinishLit={handleFinishLit}
-              onOpenSeriesSourceModal={(sName) =>
-                setSourceEditorState({ open: true, seriesScope: sName, editSourceId: null })
-              }
+              onOpenSeriesSourceModal={handleOpenSeriesSourceModal}
               onToast={showToast}
             />
           )}
@@ -3178,10 +3292,7 @@ export default function App() {
             onChangeRate={handleChangeAsmrRate}
             onCycleLoopMode={handleCycleAsmrLoopMode}
             onSetSleepTimer={handleSetAsmrSleepTimer}
-            onOpenWorkDetail={() => {
-              setViewMode('asmr');
-              setAsmrExternalOpenWorkId(activeAsmrWork.id);
-            }}
+            onOpenWorkDetail={handleOpenAsmrWorkDetailFromPlayer}
             onClosePlayer={handleCloseAsmrPlayer}
           />
         )}
@@ -3197,24 +3308,11 @@ export default function App() {
             onTabChange={setInspectorTab}
             localOpenMode={localOpenMode}
             openerCfg={openerCfg}
-            onEdit={(item, options) => setFormPreset({ mode: 'edit', item, focusSection: options?.focusSection })}
-            onDelete={(item) => setPendingDeleteItem(item)}
-            onAddSubSpinoff={(item) =>
-              setFormPreset({
-                mode: 'create',
-                presetSeriesName: item.seriesName || item.title,
-                presetParentAnimeId: item.id,
-                presetEntryKind: item.entryKind === 'spinoff' ? 'sub_spinoff' : 'spinoff',
-              })
-            }
-            onAddPart={(sName) =>
-              setFormPreset({
-                mode: 'create',
-                presetSeriesName: sName,
-                presetEntryKind: 'main',
-              })
-            }
-            onSelectAnime={(id) => setSelectedId(id)}
+            onEdit={handleEditAnime}
+            onDelete={handleDeleteAnimeRequest}
+            onAddSubSpinoff={handleAddSubSpinoff}
+            onAddPart={handleAddPart}
+            onSelectAnime={handleSelectAnimeOnly}
             onPlusMain={handlePlusMain}
             onCatchUpMain={handleCatchUpMain}
             onPlusPart={handlePlusPart}
@@ -3231,12 +3329,8 @@ export default function App() {
             onJumpSource={handleJumpSource}
             onLocateInBoard={handleLocateAnimeInBoard}
             selectedVoiceActors={voiceActorFilters}
-            onFilterByVoiceActor={(va) => {
-              const exists = voiceActorFilters.includes(va);
-              toggleVoiceActorFilter(va);
-              showToast(exists ? `已取消筛选声优「${va}」` : `已加入声优筛选「${va}」`);
-            }}
-            onCollapse={() => setRightInspectorOpen(false)}
+            onFilterByVoiceActor={handleFilterByVoiceActorDesktop}
+            onCollapse={handleCollapseDesktopInspector}
             onToast={showToast}
           />
         </div>
@@ -3246,7 +3340,7 @@ export default function App() {
       {mobileInspectorOpen && selectedItem && (
         <div
           className="fixed inset-0 z-50 bg-black/40 lg:hidden flex justify-end"
-          onClick={() => setMobileInspectorOpen(false)}
+          onClick={handleCloseMobileInspector}
         >
           <div onClick={(e) => e.stopPropagation()} className="w-full max-w-[420px] h-full bg-white">
             <InspectorPanel
@@ -3256,24 +3350,11 @@ export default function App() {
               onTabChange={setInspectorTab}
               localOpenMode={localOpenMode}
               openerCfg={openerCfg}
-              onEdit={(item, options) => setFormPreset({ mode: 'edit', item, focusSection: options?.focusSection })}
-              onDelete={(item) => setPendingDeleteItem(item)}
-              onAddSubSpinoff={(item) =>
-                setFormPreset({
-                  mode: 'create',
-                  presetSeriesName: item.seriesName || item.title,
-                  presetParentAnimeId: item.id,
-                  presetEntryKind: item.entryKind === 'spinoff' ? 'sub_spinoff' : 'spinoff',
-                })
-              }
-              onAddPart={(sName) =>
-                setFormPreset({
-                  mode: 'create',
-                  presetSeriesName: sName,
-                  presetEntryKind: 'main',
-                })
-              }
-              onSelectAnime={(id) => setSelectedId(id)}
+              onEdit={handleEditAnime}
+              onDelete={handleDeleteAnimeRequest}
+              onAddSubSpinoff={handleAddSubSpinoff}
+              onAddPart={handleAddPart}
+              onSelectAnime={handleSelectAnimeOnly}
               onPlusMain={handlePlusMain}
               onCatchUpMain={handleCatchUpMain}
               onPlusPart={handlePlusPart}
@@ -3290,13 +3371,8 @@ export default function App() {
               onJumpSource={handleJumpSource}
               onLocateInBoard={handleLocateAnimeInBoard}
               selectedVoiceActors={voiceActorFilters}
-              onFilterByVoiceActor={(va) => {
-                const exists = voiceActorFilters.includes(va);
-                toggleVoiceActorFilter(va);
-                setMobileInspectorOpen(false);
-                showToast(exists ? `已取消筛选声优「${va}」` : `已加入声优筛选「${va}」`);
-              }}
-              onCollapse={() => setMobileInspectorOpen(false)}
+              onFilterByVoiceActor={handleFilterByVoiceActorMobile}
+              onCollapse={handleCloseMobileInspector}
               onToast={showToast}
             />
           </div>

@@ -642,7 +642,7 @@ const PureMangaCard: React.FC<PureMangaCardProps> = ({
           cacheVersion={cacheVersion}
           fit={hasMeasuredBody && !isWidthClamped ? 'cover' : 'contain'}
           onAspectRatio={(r) => onAspectRatio(item.id, r)}
-          className="transition-transform duration-300 ease-out will-change-transform group-hover:scale-[1.06]"
+          className="transition-transform duration-300 ease-out group-hover:scale-[1.06]"
         />
 
         {/* Top-left Status Badge */}

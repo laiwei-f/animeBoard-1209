@@ -608,6 +608,17 @@ export function writeStoreNow(payload: TrackerStore, onQuotaWarning?: () => void
   } catch {
     return;
   }
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    try {
+      localStorage.setItem(`${STORAGE_KEY}_meta`, JSON.stringify({ savedAt: full.savedAt, inDisk: true }));
+    } catch {
+      // ignore
+    }
+    void idbPut(STORAGE_KEY, json);
+    void invoke('cmd_save_data', { json }).catch(() => {});
+    return;
+  }
   try {
     localStorage.setItem(STORAGE_KEY, json);
   } catch {
@@ -619,13 +630,9 @@ export function writeStoreNow(payload: TrackerStore, onQuotaWarning?: () => void
     onQuotaWarning?.();
   }
   void idbPut(STORAGE_KEY, json);
-  const invoke = getTauriInvoke();
-  if (invoke) {
-    void invoke('cmd_save_data', { json }).catch(() => {});
-  }
 }
 
-export function scheduleWriteStore(payload: TrackerStore, delayMs = 320, onQuotaWarning?: () => void): void {
+export function scheduleWriteStore(payload: TrackerStore, delayMs = 800, onQuotaWarning?: () => void): void {
   pendingWritePayload = payload;
   pendingQuotaCb = onQuotaWarning;
   if (pendingWriteTimer !== null) {

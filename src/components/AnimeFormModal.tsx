@@ -32,6 +32,7 @@ import type {
   SeriesSource,
   SpecialUpdate,
   SpinoffRelationType,
+  VolKind,
   VolumeItem,
 } from '../types';
 import { formatDate, isFullDateStr, normalizePartialDate } from '../utils/date';
@@ -51,6 +52,7 @@ import {
   normalizeVolumes,
   SOURCE_TYPES,
   SOURCE_UNITS,
+  VOL_KINDS,
 } from '../utils/series';
 import { LinkListEditor } from './ReadLinks';
 import { VolumeEditor } from './VolumeEditor';
@@ -59,6 +61,7 @@ import { ConfirmDialog } from './WipeConfirmModal';
 export interface InlineSourceDraft {
   tempId: string;
   type: string;
+  volKind?: VolKind;
   title: string;
   status: string;
   unit: string;
@@ -415,6 +418,9 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
     inlineSources.forEach((ins) => {
       if (!ins.title.trim()) return;
       const newSrcId = `src-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+      const kind: VolKind = ins.volKind || '正卷';
+      const totalVal = Math.max(1, Number(ins.total) || 1);
+      const watchedVal = Math.max(0, Number(ins.watched) || 0);
       const newSrc: SeriesSource = {
         id: newSrcId,
         seriesName: seriesName.trim(),
@@ -422,9 +428,11 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
         title: ins.title.trim(),
         status: ins.status,
         unit: ins.unit,
-        watched: Math.max(0, Number(ins.watched) || 0),
-        total: Math.max(1, Number(ins.total) || 1),
-        startVol: normalizeStartVol(ins.startVol) > 1 ? normalizeStartVol(ins.startVol) : undefined,
+        watched: kind === '正卷' ? watchedVal : 0,
+        total: kind === '正卷' ? totalVal : 0,
+        totalByKind: { [kind]: totalVal },
+        watchedByKind: { [kind]: watchedVal },
+        startVol: kind === '正卷' && normalizeStartVol(ins.startVol) > 1 ? normalizeStartVol(ins.startVol) : undefined,
         links: ins.links.filter((l) => l.url.trim()),
         note: ins.note.trim(),
         volumes: normalizeVolumes(ins.volumes),
@@ -1259,6 +1267,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                           {
                             tempId: `ins-${Date.now()}`,
                             type: '轻小说',
+                            volKind: '正卷',
                             title: '',
                             status: '连载中',
                             unit: '卷',
@@ -1523,7 +1532,26 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                         className="px-2.5 py-1.5 bg-white border border-zinc-200 rounded-md"
                       />
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                      <label className="space-y-1">
+                        <span className="text-zinc-500">原作类型</span>
+                        <select
+                          value={ins.volKind || '正卷'}
+                          onChange={(e) => {
+                            const nextKind = e.target.value as VolKind;
+                            setInlineSources((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, volKind: nextKind } : r))
+                            );
+                          }}
+                          className="w-full px-2 py-1 bg-white border border-zinc-200 rounded-md"
+                        >
+                          {VOL_KINDS.map((k) => (
+                            <option key={k} value={k}>
+                              {k}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
                       <label className="space-y-1">
                         <span className="text-zinc-500">已读</span>
                         <input
@@ -1571,7 +1599,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                               )
                             )
                           }
-                          title="如第二部填 16，正卷会从第16卷开始编号"
+                          title="仅对正卷编号生效（如第二部填 16，正卷会从第16卷开始编号）"
                           className="w-full px-2 py-1 bg-white border border-zinc-200 rounded-md font-mono-num"
                         />
                       </label>
@@ -1595,9 +1623,10 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                     <VolumeEditor
                       volumes={ins.volumes}
                       unit={ins.unit}
-                      totalCount={ins.total}
-                      watchedCount={ins.watched}
+                      totalCount={(ins.volKind || '正卷') === '正卷' ? ins.total : 0}
+                      watchedCount={(ins.volKind || '正卷') === '正卷' ? ins.watched : 0}
                       startVol={ins.startVol}
+                      defaultKind={ins.volKind || '正卷'}
                       onChange={(vols) =>
                         setInlineSources((prev) =>
                           prev.map((r, i) => (i === idx ? { ...r, volumes: vols } : r))
