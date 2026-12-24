@@ -98,6 +98,22 @@ interface SeriesShelfModalProps {
   onToast: (msg: string) => void;
 }
 
+const SERIES_SHELF_COLLAPSED_KEY = 'anime_tracker_series_shelf_collapsed_v1';
+
+function loadCollapsedParents(): Set<string> {
+  try {
+    const raw = localStorage.getItem(SERIES_SHELF_COLLAPSED_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((v): v is string => typeof v === 'string'));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return new Set();
+}
+
 export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
   open,
   onClose,
@@ -118,12 +134,20 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
   onToast,
 }) => {
   const [search, setSearch] = useState('');
-  const [collapsedParents, setCollapsedParents] = useState<Set<string>>(new Set());
+  const [collapsedParents, setCollapsedParents] = useState<Set<string>>(() => loadCollapsedParents());
   const [compareKeys, setCompareKeys] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
   const [detailSourceId, setDetailSourceId] = useState<string | null>(null);
   const [noteInputs, setNoteInputs] = useState<Record<string, string>>({});
   const [previewAnimeId, setPreviewAnimeId] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SERIES_SHELF_COLLAPSED_KEY, JSON.stringify(Array.from(collapsedParents)));
+    } catch {
+      // ignore storage errors
+    }
+  }, [collapsedParents]);
 
   useEffect(() => {
     if (open) {

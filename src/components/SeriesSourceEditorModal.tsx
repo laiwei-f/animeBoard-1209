@@ -62,6 +62,38 @@ interface SeriesSourceEditorModalProps {
   onToast: (msg: string) => void;
 }
 
+const SERIES_EDITOR_EXPANDED_KEY = 'anime_tracker_series_editor_expanded_v1';
+
+function loadEditorExpandedMap(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(SERIES_EDITOR_EXPANDED_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const result: Record<string, string[]> = {};
+      Object.entries(parsed).forEach(([k, v]) => {
+        if (Array.isArray(v)) {
+          result[k] = v.filter((id): id is string => typeof id === 'string');
+        }
+      });
+      return result;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {};
+}
+
+function saveEditorExpanded(scopeKey: string, ids: Set<string>) {
+  try {
+    const map = loadEditorExpandedMap();
+    map[scopeKey] = Array.from(ids);
+    localStorage.setItem(SERIES_EDITOR_EXPANDED_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = ({
   open,
   onClose,
@@ -74,6 +106,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
   const [draft, setDraft] = useState<SeriesSource[]>([]);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [revealedKindsById, setRevealedKindsById] = useState<Record<string, VolKind[]>>({});
+  const scopeKey = seriesScope || '__all__';
 
   useEffect(() => {
     if (!open) return;
@@ -95,18 +128,24 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
     setRevealedKindsById(initRevealed);
     if (editSourceId) {
       setExpandedIds(new Set([editSourceId]));
-    } else if (seriesScope) {
-      const ids = cloned
-        .filter((s) => {
-          const lvl = parseSeriesLevels(s.seriesName);
-          return lvl.full === seriesScope || lvl.parent === seriesScope;
-        })
-        .map((s) => s.id);
-      setExpandedIds(new Set(ids));
     } else {
-      setExpandedIds(new Set(cloned.slice(0, 3).map((s) => s.id)));
+      const savedMap = loadEditorExpandedMap();
+      const existingIds = new Set(cloned.map((s) => s.id));
+      if (Object.prototype.hasOwnProperty.call(savedMap, scopeKey)) {
+        setExpandedIds(new Set(savedMap[scopeKey].filter((id) => existingIds.has(id))));
+      } else if (seriesScope) {
+        const ids = cloned
+          .filter((s) => {
+            const lvl = parseSeriesLevels(s.seriesName);
+            return lvl.full === seriesScope || lvl.parent === seriesScope;
+          })
+          .map((s) => s.id);
+        setExpandedIds(new Set(ids));
+      } else {
+        setExpandedIds(new Set(cloned.slice(0, 3).map((s) => s.id)));
+      }
     }
-  }, [open, seriesSources, seriesScope, editSourceId]);
+  }, [open, seriesSources, seriesScope, editSourceId, scopeKey]);
 
   const seriesThemeMap = useMemo(
     () => assignSeriesThemes(draft.map((s) => parseSeriesLevels(s.seriesName).parent)),
@@ -144,7 +183,11 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
     };
     setDraft((prev) => [newSrc, ...prev]);
     setRevealedKindsById((prev) => ({ ...prev, [id]: ['正卷'] }));
-    setExpandedIds((prev) => new Set(prev).add(id));
+    setExpandedIds((prev) => {
+      const next = new Set(prev).add(id);
+      if (!editSourceId) saveEditorExpanded(scopeKey, next);
+      return next;
+    });
   };
 
   const updateSrc = (idx: number, patch: Partial<SeriesSource>) => {
@@ -321,6 +364,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
+      if (!editSourceId) saveEditorExpanded(scopeKey, next);
       return next;
     });
   };
@@ -379,14 +423,22 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
               <>
                 <button
                   type="button"
-                  onClick={() => setExpandedIds(new Set(visibleIndices.map((i) => draft[i].id)))}
+                  onClick={() => {
+                    const next = new Set(visibleIndices.map((i) => draft[i].id));
+                    setExpandedIds(next);
+                    saveEditorExpanded(scopeKey, next);
+                  }}
                   className="px-2.5 py-1 text-xs bg-white border border-zinc-200 rounded-md hover:bg-zinc-50 text-zinc-700"
                 >
                   全部展开
                 </button>
                 <button
                   type="button"
-                  onClick={() => setExpandedIds(new Set())}
+                  onClick={() => {
+                    const next = new Set<string>();
+                    setExpandedIds(next);
+                    saveEditorExpanded(scopeKey, next);
+                  }}
                   className="px-2.5 py-1 text-xs bg-white border border-zinc-200 rounded-md hover:bg-zinc-50 text-zinc-700"
                 >
                   全部收起
