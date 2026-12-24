@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ArrowDownUp, ChevronDown, ChevronRight, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowDownUp, Calendar, ChevronDown, ChevronRight, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import type { VolKind, VolumeItem } from '../types';
+import { isFullDateStr, normalizePartialDate, partialDateSortKey } from '../utils/date';
 import { normalizeVolumes, VOL_KINDS, volumeLabel } from '../utils/series';
 import { LinkListEditor } from './ReadLinks';
 
@@ -68,9 +69,11 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
 
   const handleSortByDate = () => {
     const sorted = [...normalized].sort((a, b) => {
-      if (a.date && b.date) return a.date.localeCompare(b.date);
-      if (a.date) return -1;
-      if (b.date) return 1;
+      const ka = partialDateSortKey(a.date);
+      const kb = partialDateSortKey(b.date);
+      if (ka && kb) return ka.localeCompare(kb);
+      if (ka) return -1;
+      if (kb) return 1;
       return 0;
     });
     onChange(sorted);
@@ -204,12 +207,36 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
                       placeholder="卷/话标题（可选）"
                       className="flex-1 min-w-[120px] px-2 py-1 text-xs border border-zinc-200 rounded focus:outline-none focus:border-zinc-400"
                     />
-                    <input
-                      type="date"
-                      value={v.date}
-                      onChange={(e) => updateAt(idx, { date: e.target.value })}
-                      className="px-2 py-1 text-xs border border-zinc-200 rounded font-mono-num focus:outline-none"
-                    />
+                    <div className="relative inline-flex items-center">
+                      <input
+                        type="text"
+                        value={v.date}
+                        onChange={(e) => updateAt(idx, { date: e.target.value })}
+                        onBlur={() => {
+                          const norm = normalizePartialDate(v.date);
+                          if (norm !== v.date) updateAt(idx, { date: norm });
+                        }}
+                        placeholder="发售时间 如2024 / 2024-05"
+                        title="支持只填年份（2024）、年月（2024-05）或完整日期（2024-05-12）"
+                        className="w-44 pl-2 pr-7 py-1 text-xs border border-zinc-200 rounded font-mono-num focus:outline-none focus:border-zinc-400"
+                      />
+                      <span
+                        className="absolute right-1.5 inline-flex items-center justify-center w-4 h-4 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                        title="选择完整日期"
+                      >
+                        <Calendar className="w-3.5 h-3.5 pointer-events-none" />
+                        <input
+                          type="date"
+                          value={isFullDateStr(v.date) ? v.date : ''}
+                          onChange={(e) => {
+                            if (e.target.value) updateAt(idx, { date: e.target.value });
+                          }}
+                          className="absolute inset-0 opacity-0 cursor-pointer"
+                          tabIndex={-1}
+                          aria-label="选择完整发售日期"
+                        />
+                      </span>
+                    </div>
                     <button
                       type="button"
                       onClick={() => removeAt(idx)}

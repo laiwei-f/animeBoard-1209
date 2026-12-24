@@ -12,9 +12,86 @@ export function getNowFormatted(): string {
   return `${formatDate(now)} ${WEEKDAYS[now.getDay()]} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 }
 
+export function isFullDateStr(str?: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(str || '').trim());
+}
+
+/**
+ * 规范化不完整或不同分隔符的日期输入：
+ * - "2024" / "2024年" -> "2024"
+ * - "2024-5" / "2024/5" / "2024.5" / "2024年5月" -> "2024-05"
+ * - "2024-5-3" / "2024/5/3" / "2024.5.3" / "2024年5月3日" -> "2024-05-03"
+ * 其余文本原样 trim 返回，避免误删用户输入。
+ */
+export function normalizePartialDate(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+
+  const p2 = (n: number) => String(n).padStart(2, '0');
+
+  const fullMatch = s.match(/^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?$/);
+  if (fullMatch) {
+    const y = Number(fullMatch[1]);
+    const m = Number(fullMatch[2]);
+    const d = Number(fullMatch[3]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${p2(m)}-${p2(d)}`;
+    }
+    return s;
+  }
+
+  const ymMatch = s.match(/^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*月?$/);
+  if (ymMatch) {
+    const y = Number(ymMatch[1]);
+    const m = Number(ymMatch[2]);
+    if (m >= 1 && m <= 12) {
+      return `${y}-${p2(m)}`;
+    }
+    return s;
+  }
+
+  const yMatch = s.match(/^(\d{4})\s*年?$/);
+  if (yMatch) {
+    return yMatch[1];
+  }
+
+  return s;
+}
+
+export function parsePartialDateForCompare(raw?: string): Date | null {
+  const norm = normalizePartialDate(raw);
+  if (!norm) return null;
+
+  const full = norm.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (full) {
+    const dt = new Date(Number(full[1]), Number(full[2]) - 1, Number(full[3]), 0, 0, 0, 0);
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  }
+
+  const ym = norm.match(/^(\d{4})-(\d{2})$/);
+  if (ym) {
+    const dt = new Date(Number(ym[1]), Number(ym[2]) - 1, 1, 0, 0, 0, 0);
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  }
+
+  const y = norm.match(/^(\d{4})$/);
+  if (y) {
+    const dt = new Date(Number(y[1]), 0, 1, 0, 0, 0, 0);
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  }
+
+  return null;
+}
+
+export function partialDateSortKey(raw?: string): string {
+  return normalizePartialDate(raw);
+}
+
 export function parseLocalDateTime(dateStr: string, timeStr: string): Date {
-  const [y, m, d] = (dateStr || formatDate(new Date())).split('-').map(Number);
+  const norm = normalizePartialDate(dateStr) || formatDate(new Date());
+  const [y, m, d] = norm.split('-').map(Number);
   const [hh, mm] = (timeStr || '00:00').split(':').map(Number);
+  if (!y || Number.isNaN(y)) return new Date(NaN);
   return new Date(y, (m || 1) - 1, d || 1, hh || 0, mm || 0, 0, 0);
 }
 

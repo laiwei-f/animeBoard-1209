@@ -1029,25 +1029,39 @@ export default function App() {
     });
   };
 
-  const handlePlusTrackType = (id: string, trackType: string) => {
+  const handlePlusTrackType = (id: string, trackKey: string) => {
     mutateAnime(id, (it, m) => {
       const exList = [...(it.extraEpisodes || [])];
-      const match = m.extraEpisodes.find((ex) => ex.type === trackType && ex.watched < ex.airedCount);
-      if (match && exList[match.idx]) {
+      let match;
+      if (trackKey.startsWith('EXTRA_')) {
+        const idx = Number(trackKey.slice(6));
+        match = m.extraEpisodes.find((ex) => ex.idx === idx);
+      } else {
+        match = m.extraEpisodes.find((ex) => ex.type === trackKey && ex.watched < ex.airedCount);
+      }
+      if (match && exList[match.idx] && match.watched < match.count) {
         exList[match.idx] = { ...exList[match.idx], watched: Math.min(match.count, match.watched + 1) };
       }
       return { ...it, extraEpisodes: exList };
     });
   };
 
-  const handleFinishTrackType = (id: string, trackType: string) => {
+  const handleFinishTrackType = (id: string, trackKey: string) => {
     mutateAnime(id, (it, m) => {
       const exList = [...(it.extraEpisodes || [])];
-      m.extraEpisodes.forEach((ex) => {
-        if (ex.type === trackType && exList[ex.idx]) {
-          exList[ex.idx] = { ...exList[ex.idx], watched: Math.max(ex.watched, ex.airedCount) };
+      if (trackKey.startsWith('EXTRA_')) {
+        const idx = Number(trackKey.slice(6));
+        const match = m.extraEpisodes.find((ex) => ex.idx === idx);
+        if (match && exList[match.idx]) {
+          exList[match.idx] = { ...exList[match.idx], watched: Math.max(match.watched, match.airedCount) };
         }
-      });
+      } else {
+        m.extraEpisodes.forEach((ex) => {
+          if (ex.type === trackKey && exList[ex.idx]) {
+            exList[ex.idx] = { ...exList[ex.idx], watched: Math.max(ex.watched, ex.airedCount) };
+          }
+        });
+      }
       return { ...it, extraEpisodes: exList };
     });
   };
@@ -3150,7 +3164,7 @@ export default function App() {
             onTabChange={setInspectorTab}
             localOpenMode={localOpenMode}
             openerCfg={openerCfg}
-            onEdit={(item) => setFormPreset({ mode: 'edit', item })}
+            onEdit={(item, options) => setFormPreset({ mode: 'edit', item, focusSection: options?.focusSection })}
             onDelete={(item) => setPendingDeleteItem(item)}
             onAddSubSpinoff={(item) =>
               setFormPreset({
@@ -3209,7 +3223,7 @@ export default function App() {
               onTabChange={setInspectorTab}
               localOpenMode={localOpenMode}
               openerCfg={openerCfg}
-              onEdit={(item) => setFormPreset({ mode: 'edit', item })}
+              onEdit={(item, options) => setFormPreset({ mode: 'edit', item, focusSection: options?.focusSection })}
               onDelete={(item) => setPendingDeleteItem(item)}
               onAddSubSpinoff={(item) =>
                 setFormPreset({

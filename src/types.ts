@@ -64,6 +64,12 @@ export interface ExtraEpisode {
   count: number;
   airedCount?: number | string;
   watched: number;
+  adaptRange?: string;
+  adaptSourceId?: string;
+  adaptedVolumes?: number[];
+  links?: LinkItem[];
+  note?: string;
+  notes?: string[];
   episodeDetails?: Record<number, ExtraEpisodeDetail>;
 }
 
@@ -77,6 +83,12 @@ export interface NormalizedExtraEpisode {
   airedCount: number;
   watched: number;
   isToday: boolean;
+  adaptRange?: string;
+  adaptSourceId?: string;
+  adaptedVolumes?: number[];
+  links?: LinkItem[];
+  note?: string;
+  notes: string[];
   episodeDetails?: Record<number, ExtraEpisodeDetail>;
 }
 
@@ -192,6 +204,8 @@ export interface ProgressTrack {
   isManga?: boolean;
   isPartSegment?: boolean;
   partIdx?: number;
+  extraType?: string;
+  extraIdx?: number;
   startEp?: number;
   unit?: string;
   serial?: string;

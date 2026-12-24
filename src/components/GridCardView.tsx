@@ -155,6 +155,8 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
           primaryTrack && primaryTrack.total > 0
             ? Math.min(100, Math.round((primaryTrack.aired / primaryTrack.total) * 100))
             : 0;
+        const extraTracks = item.progressTracks.filter((t) => !t.isMain && !t.isLitOnly);
+        const extraTracksReserveH = extraTracks.length > 0 ? Math.min(76, extraTracks.length * 16 + 6) : 0;
 
         return (
           <article
@@ -248,6 +250,47 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
                   style={{ width: `${pct}%` }}
                 />
               </div>
+
+              {/* Extra Episode Progress Bars (SP / OVA / OAD / 特别篇) */}
+              {extraTracks.length > 0 && (
+                <div className="mt-1.5 space-y-1 max-h-[70px] overflow-y-auto pr-0.5">
+                  {extraTracks.map((tr) => {
+                    const trPct = tr.total > 0 ? Math.min(100, Math.round((tr.watched / tr.total) * 100)) : 0;
+                    const trAiredPct = tr.total > 0 ? Math.min(100, Math.round((tr.aired / tr.total) * 100)) : 0;
+                    const tType = tr.extraType || tr.key;
+                    const color =
+                      tType === 'SP'
+                        ? { text: 'text-violet-700', bar: 'bg-violet-600', aired: 'bg-violet-200' }
+                        : tType === '特别篇'
+                        ? { text: 'text-sky-700', bar: 'bg-sky-600', aired: 'bg-sky-200' }
+                        : { text: 'text-teal-700', bar: 'bg-teal-600', aired: 'bg-teal-200' };
+                    return (
+                      <div key={tr.key} className="flex items-center gap-1.5 text-[10px] leading-none">
+                        <span
+                          className={`font-medium shrink-0 max-w-[68px] min-w-[36px] truncate ${color.text}`}
+                          title={tr.label}
+                        >
+                          {tr.label}
+                        </span>
+                        <div className="flex-1 h-1 bg-zinc-100 rounded-full overflow-hidden relative min-w-[32px]">
+                          <div
+                            className={`absolute inset-y-0 left-0 ${color.aired} transition-all duration-200`}
+                            style={{ width: `${trAiredPct}%` }}
+                          />
+                          <div
+                            className={`absolute inset-y-0 left-0 ${color.bar} transition-all duration-200`}
+                            style={{ width: `${trPct}%` }}
+                          />
+                        </div>
+                        <span className="font-mono-num text-zinc-600 shrink-0 tabular-nums">
+                          {tr.watched}/{tr.total}
+                          {tr.stock > 0 && <span className="text-zinc-400 ml-1">囤{tr.stock}</span>}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Middle Area: Only Story Timeline Description (truncated with ellipsis, no scrollbar) */}
@@ -271,9 +314,9 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
                     WebkitLineClamp: verticalShowcase
                       ? Math.max(2, Math.floor((safeWidth - (isCompact ? 32 : 40)) / Math.max(20, titleFontSize * 1.625)))
                       : Math.max(
-                          2,
+                          1,
                           Math.floor(
-                            Math.max(44, safeHeight - (isCompact ? 168 : 186)) /
+                            Math.max(28, safeHeight - (isCompact ? 168 : 186) - extraTracksReserveH) /
                               Math.max(20, Math.max(16, titleFontSize - 2) * 1.38)
                           )
                         ),

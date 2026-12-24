@@ -22,7 +22,10 @@ import {
   formatDate,
   formatEpRangeLabel,
   formatHM,
+  isFullDateStr,
+  normalizePartialDate,
   parseLocalDateTime,
+  parsePartialDateForCompare,
 } from './date';
 import { normalizeLinkList } from './links';
 
@@ -206,16 +209,34 @@ export function normalizeExtraEpisodes(item: Partial<AnimeItem>, now: Date): Nor
       const type = (ex.type || 'OVA').trim().toUpperCase();
       const epNo = (ex.epNo || `${type} ${idx + 1}`).trim();
       const title = (ex.title || '').trim();
-      const airDate = (ex.airDate || '').trim();
+      const airDate = normalizePartialDate(ex.airDate);
       const count = Math.max(1, Number(ex.count) || 1);
       const watched = Math.min(count, Math.max(0, Number(ex.watched) || 0));
       let airedCount: number;
       if (ex.airedCount !== undefined && ex.airedCount !== null && String(ex.airedCount).trim() !== '') {
         airedCount = Math.min(count, Math.max(0, Number(ex.airedCount) || 0));
       } else if (airDate) {
-        airedCount = now >= parseLocalDateTime(airDate, '00:00') ? count : 0;
+        const dt = parsePartialDateForCompare(airDate);
+        airedCount = dt ? (now >= dt ? count : 0) : count;
       } else {
         airedCount = count;
+      }
+      const adaptRange = String(ex.adaptRange || '').trim();
+      const adaptSourceId = String(ex.adaptSourceId || '').trim();
+      const adaptedVolumes = Array.isArray(ex.adaptedVolumes)
+        ? ex.adaptedVolumes.map(Number).filter((n) => !Number.isNaN(n))
+        : [];
+      const links = Array.isArray(ex.links) ? normalizeLinkList({ links: ex.links }) : [];
+      const notes: string[] = [];
+      if (Array.isArray(ex.notes)) {
+        ex.notes.forEach((n) => {
+          const s = String(n || '').trim();
+          if (s) notes.push(s);
+        });
+      }
+      const legacyNote = String(ex.note || '').trim();
+      if (legacyNote && !notes.includes(legacyNote)) {
+        notes.unshift(legacyNote);
       }
       let episodeDetails: Record<number, ExtraEpisodeDetail> | undefined;
       if (ex.episodeDetails && typeof ex.episodeDetails === 'object') {
@@ -242,7 +263,13 @@ export function normalizeExtraEpisodes(item: Partial<AnimeItem>, now: Date): Nor
         count,
         airedCount,
         watched,
-        isToday: airDate === todayStr,
+        isToday: isFullDateStr(airDate) && airDate === todayStr,
+        adaptRange,
+        adaptSourceId,
+        adaptedVolumes,
+        links,
+        note: legacyNote,
+        notes,
         episodeDetails,
       };
     })
@@ -342,29 +369,34 @@ export function buildProgressTracks(
   }
 
   const typeOrder = ['SP', 'OVA', 'OAD', '特别篇'];
-  const groupMap = new Map<string, ProgressTrack>();
-  extraEpisodes.forEach((ex) => {
-    const tKey = ex.type || 'OVA';
-    if (!groupMap.has(tKey)) {
-      groupMap.set(tKey, { key: tKey, label: tKey, isMain: false, total: 0, aired: 0, watched: 0, stock: 0 });
+  const sortedExtras = [...extraEpisodes].sort((a, b) => {
+    const ia = typeOrder.indexOf(a.type || 'OVA');
+    const ib = typeOrder.indexOf(b.type || 'OVA');
+    if (ia !== -1 && ib !== -1) {
+      if (ia !== ib) return ia - ib;
+      return a.idx - b.idx;
     }
-    const g = groupMap.get(tKey)!;
-    g.total += ex.count;
-    g.aired += ex.airedCount;
-    g.watched += ex.watched;
-    g.stock = Math.max(0, g.aired - g.watched);
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    const cmp = (a.type || '').localeCompare(b.type || '');
+    return cmp !== 0 ? cmp : a.idx - b.idx;
   });
 
-  Array.from(groupMap.keys())
-    .sort((a, b) => {
-      const ia = typeOrder.indexOf(a);
-      const ib = typeOrder.indexOf(b);
-      if (ia !== -1 && ib !== -1) return ia - ib;
-      if (ia !== -1) return -1;
-      if (ib !== -1) return 1;
-      return a.localeCompare(b);
-    })
-    .forEach((k) => tracks.push(groupMap.get(k)!));
+  sortedExtras.forEach((ex) => {
+    const tKey = ex.type || 'OVA';
+    const label = (ex.epNo || tKey).trim() || tKey;
+    tracks.push({
+      key: `EXTRA_${ex.idx}`,
+      extraType: tKey,
+      extraIdx: ex.idx,
+      label,
+      isMain: false,
+      total: ex.count,
+      aired: ex.airedCount,
+      watched: ex.watched,
+      stock: Math.max(0, ex.airedCount - ex.watched),
+    });
+  });
 
   return tracks;
 }
@@ -992,8 +1024,8 @@ export function buildCalendarEventsForRange(
       });
     });
     (item.extraEpisodes || []).forEach((ex) => {
-      const dateStr = (ex.airDate || '').trim();
-      if (!dateStr || !inRange(dateStr)) return;
+      const dateStr = normalizePartialDate(ex.airDate);
+      if (!isFullDateStr(dateStr) || !inRange(dateStr)) return;
       push(dateStr, {
         type: 'auto',
         kind: ex.type || '特别篇',

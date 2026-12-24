@@ -206,13 +206,35 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
   const detailSourceIdx = detailSource ? detailSeriesSources.findIndex((s) => s.id === detailSource.id) : -1;
 
   const adaptingAnime = detailSource
-    ? animeList.filter((a) => (a.adaptations || []).some((ad) => ad.sourceId === detailSource.id))
+    ? animeList.filter(
+        (a) =>
+          (a.adaptations || []).some((ad) => ad.sourceId === detailSource.id) ||
+          (a.extraEpisodes || []).some((ex) => ex.adaptSourceId === detailSource.id)
+      )
     : [];
 
   const previewAnime = previewAnimeId ? animeList.find((a) => a.id === previewAnimeId) || null : null;
   const previewMatchedAdaptations =
     detailSource && previewAnime
-      ? (previewAnime.adaptations || []).filter((ad) => ad.sourceId === detailSource.id)
+      ? [
+          ...(previewAnime.adaptations || []).filter((ad) => ad.sourceId === detailSource.id),
+          ...(previewAnime.extraEpisodes || [])
+            .filter(
+              (ex) =>
+                ex.adaptSourceId === detailSource.id &&
+                (Boolean(ex.adaptRange?.trim()) || (Array.isArray(ex.adaptedVolumes) && ex.adaptedVolumes.length > 0))
+            )
+            .map((ex) => ({
+              sourceId: detailSource.id,
+              sourceType: detailSource.type,
+              sourceTitle: detailSource.title,
+              unit: detailSource.unit,
+              rangeText: ex.adaptRange ? `${ex.epNo}: ${ex.adaptRange}` : '',
+              isDiscontinuous: false,
+              note: '',
+              adaptedVolumes: ex.adaptedVolumes || [],
+            })),
+        ]
       : [];
   const adaptedVolIdxSet =
     detailSource && previewAnime

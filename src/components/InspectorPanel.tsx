@@ -21,8 +21,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { EnrichedAnime, EpisodeInfo, ExtraEpisodeDetail, OpenerConfig, SeriesSource } from '../types';
-import { formatDate, formatHM } from '../utils/date';
+import type { EnrichedAnime, EpisodeInfo, ExtraEpisodeDetail, LinkItem, OpenerConfig, SeriesSource } from '../types';
+import { formatDate, formatHM, isFullDateStr } from '../utils/date';
 import {
   entryKindLabel,
   getEpisodeInfo,
@@ -44,7 +44,7 @@ interface InspectorPanelProps {
   onTabChange: (t: InspectorTab) => void;
   localOpenMode: string;
   openerCfg: OpenerConfig;
-  onEdit: (item: EnrichedAnime) => void;
+  onEdit: (item: EnrichedAnime, options?: { focusSection?: 'extras' }) => void;
   onDelete: (item: EnrichedAnime) => void;
   onAddSubSpinoff: (item: EnrichedAnime) => void;
   onAddPart: (seriesName: string) => void;
@@ -158,7 +158,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     });
 
     item.extraEpisodes.forEach((ex) => {
-      if (!ex.airDate) return;
+      if (!isFullDateStr(ex.airDate)) return;
       const arr = map.get(ex.airDate) || [];
       arr.push({
         label: ex.count > 1 ? `${ex.epNo} (${ex.count}集)` : ex.epNo,
@@ -181,6 +181,60 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       ]);
     }
     return map;
+  }, [item]);
+
+  const extraWatchLinkGroups = useMemo(() => {
+    if (!item) return [] as Array<{ key: string; type: string; label: string; links: LinkItem[] }>;
+    const groups: Array<{ key: string; type: string; label: string; links: LinkItem[] }> = [];
+    item.extraEpisodes.forEach((ex) => {
+      const seenUrls = new Set<string>();
+      const topLinks = (ex.links || []).filter((l) => {
+        const u = (l.url || '').trim();
+        if (!u || seenUrls.has(u)) return false;
+        seenUrls.add(u);
+        return true;
+      });
+      if (topLinks.length > 0) {
+        groups.push({
+          key: `ex-${ex.idx}`,
+          type: ex.type,
+          label: ex.title ? `${ex.epNo} · ${ex.title}` : ex.epNo,
+          links: topLinks,
+        });
+      }
+      if (ex.episodeDetails) {
+        Object.entries(ex.episodeDetails).forEach(([k, detail]) => {
+          const subIdx = Number(k);
+          if (!Number.isInteger(subIdx) || subIdx < 0 || !detail?.links?.length) return;
+          const subLinks = detail.links.filter((l) => {
+            const u = (l.url || '').trim();
+            if (!u || seenUrls.has(u)) return false;
+            seenUrls.add(u);
+            return true;
+          });
+          if (subLinks.length > 0) {
+            const subLabel = getExtraEpisodeSubLabel(ex, subIdx);
+            groups.push({
+              key: `ex-${ex.idx}-sub-${subIdx}`,
+              type: ex.type,
+              label: detail.title ? `${subLabel} · ${detail.title}` : subLabel,
+              links: subLinks,
+            });
+          }
+        });
+      }
+    });
+    return groups;
+  }, [item]);
+
+  const extraAdaptEntries = useMemo(() => {
+    if (!item) return [];
+    return item.extraEpisodes.filter((ex) => {
+      const hasRange = Boolean((ex.adaptRange || '').trim());
+      const hasVols = Array.isArray(ex.adaptedVolumes) && ex.adaptedVolumes.length > 0;
+      const hasNotes = (Array.isArray(ex.notes) && ex.notes.length > 0) || Boolean(ex.note?.trim());
+      return hasRange || hasVols || hasNotes;
+    });
   }, [item]);
 
   useEffect(() => {
@@ -906,7 +960,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => onEdit(item)}
+                  onClick={() => onEdit(item, { focusSection: 'extras' })}
                   className="text-[11px] text-teal-700 hover:text-teal-900 hover:underline font-medium"
                 >
                   {item.extraEpisodes.length > 0 ? '管理特典' : '+ 添加 SP / OVA'}
@@ -914,75 +968,125 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </div>
 
               {item.extraEpisodes.length > 0 && (
-                <div className="grid grid-cols-3 gap-2">
-                  {item.extraEpisodes.flatMap((ex) =>
-                    Array.from({ length: ex.count }, (_, subIdx) => {
-                      const subLabel = getExtraEpisodeSubLabel(ex, subIdx);
-                      const detail = getExtraEpisodeDetail(ex, subIdx);
-                      const isWatched = subIdx < ex.watched;
-                      const isAired = subIdx < ex.airedCount;
-                      const isEditing =
-                        editingTarget?.kind === 'extra' &&
-                        editingTarget.extraIdx === ex.idx &&
-                        editingTarget.subIdx === subIdx;
-                      const hasContent = Boolean(
-                        detail.title || detail.intro || detail.notes.length > 0 || detail.links.length > 0
-                      );
-                      const typeBadgeClass =
-                        ex.type === 'SP'
-                          ? 'text-violet-700'
-                          : ex.type === '特别篇'
-                          ? 'text-sky-700'
-                          : 'text-teal-700';
-
-                      return (
-                        <div
-                          key={`extra-${ex.idx}-${subIdx}`}
-                          onClick={() =>
-                            setEditingTarget(
-                              isEditing ? null : { kind: 'extra', extraIdx: ex.idx, subIdx }
-                            )
+                <div className="space-y-3">
+                  {item.extraEpisodes.map((ex) => {
+                    const typeTone =
+                      ex.type === 'SP'
+                        ? {
+                            text: 'text-violet-700',
+                            headBg: 'bg-violet-50/70 border-violet-200/80',
+                            watchedCard: 'border-violet-200 bg-violet-50/50',
+                            hoverCard: 'hover:border-violet-300',
+                            checkBtn: 'bg-violet-600 text-white',
                           }
-                          className={`rounded-lg border p-2 cursor-pointer transition-all ${
-                            isEditing
-                              ? 'border-zinc-900 bg-zinc-50'
-                              : isWatched
-                              ? 'border-teal-200 bg-teal-50/50'
-                              : 'border-zinc-200 bg-white hover:border-teal-300'
-                          } ${!isAired ? 'opacity-50' : ''}`}
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <span
-                              className={`text-xs font-mono-num font-semibold truncate ${typeBadgeClass}`}
-                              title={`${subLabel}${ex.airDate ? ` · ${ex.airDate}` : ''}`}
-                            >
-                              {subLabel}
+                        : ex.type === '特别篇'
+                        ? {
+                            text: 'text-sky-700',
+                            headBg: 'bg-sky-50/70 border-sky-200/80',
+                            watchedCard: 'border-sky-200 bg-sky-50/50',
+                            hoverCard: 'hover:border-sky-300',
+                            checkBtn: 'bg-sky-600 text-white',
+                          }
+                        : {
+                            text: 'text-teal-700',
+                            headBg: 'bg-teal-50/70 border-teal-200/80',
+                            watchedCard: 'border-teal-200 bg-teal-50/50',
+                            hoverCard: 'hover:border-teal-300',
+                            checkBtn: 'bg-teal-600 text-white',
+                          };
+
+                    return (
+                      <div key={`extra-group-${ex.idx}`} className="space-y-1.5">
+                        <div className={`flex items-center justify-between gap-2 px-2 py-1 rounded-md border text-[11px] ${typeTone.headBg}`}>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className={`font-mono-num font-semibold shrink-0 ${typeTone.text}`}>
+                              {ex.epNo}
                             </span>
-                            <button
-                              type="button"
-                              disabled={!isAired}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (!isAired) return;
-                                const nextWatched = isWatched ? subIdx : subIdx + 1;
-                                onSetExtraWatched(item.id, ex.idx, nextWatched);
-                              }}
-                              className={`text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0 ${
-                                isWatched
-                                  ? 'bg-teal-600 text-white'
-                                  : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 disabled:opacity-40'
-                              }`}
-                            >
-                              {isWatched ? <Check className="w-3 h-3 inline" /> : '未看'}
-                            </button>
+                            {ex.title && (
+                              <span className="text-zinc-600 truncate" title={ex.title}>
+                                {ex.title}
+                              </span>
+                            )}
+                            {ex.airDate && (
+                              <span className="font-mono-num text-[10px] text-zinc-400 shrink-0">
+                                {ex.airDate}
+                              </span>
+                            )}
                           </div>
-                          <div className="mt-1 text-[11px] text-zinc-500 truncate">
-                            {detail.title || (ex.count > 1 && ex.title) || (hasContent ? '已录详情' : '点击编辑')}
-                          </div>
+                          <span className="font-mono-num text-zinc-600 shrink-0">
+                            {ex.watched}/{ex.count}集
+                            {ex.airedCount < ex.count && (
+                              <span className="text-zinc-400 ml-1">播{ex.airedCount}</span>
+                            )}
+                          </span>
                         </div>
-                      );
-                    })
-                  )}
+
+                        <div className="grid grid-cols-3 gap-2">
+                          {Array.from({ length: ex.count }, (_, subIdx) => {
+                            const subLabel = getExtraEpisodeSubLabel(ex, subIdx);
+                            const cardEpLabel = ex.count > 1 ? `第${subIdx + 1}集` : subLabel;
+                            const detail = getExtraEpisodeDetail(ex, subIdx);
+                            const isWatched = subIdx < ex.watched;
+                            const isAired = subIdx < ex.airedCount;
+                            const isEditing =
+                              editingTarget?.kind === 'extra' &&
+                              editingTarget.extraIdx === ex.idx &&
+                              editingTarget.subIdx === subIdx;
+                            const hasContent = Boolean(
+                              detail.title || detail.intro || detail.notes.length > 0 || detail.links.length > 0
+                            );
+
+                            return (
+                              <div
+                                key={`extra-${ex.idx}-${subIdx}`}
+                                onClick={() =>
+                                  setEditingTarget(
+                                    isEditing ? null : { kind: 'extra', extraIdx: ex.idx, subIdx }
+                                  )
+                                }
+                                className={`rounded-lg border p-2 cursor-pointer transition-all ${
+                                  isEditing
+                                    ? 'border-zinc-900 bg-zinc-50'
+                                    : isWatched
+                                    ? typeTone.watchedCard
+                                    : `border-zinc-200 bg-white ${typeTone.hoverCard}`
+                                } ${!isAired ? 'opacity-50' : ''}`}
+                              >
+                                <div className="flex items-center justify-between gap-1">
+                                  <span
+                                    className={`text-xs font-mono-num font-semibold truncate ${typeTone.text}`}
+                                    title={`${subLabel}${ex.airDate ? ` · ${ex.airDate}` : ''}`}
+                                  >
+                                    {cardEpLabel}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={!isAired}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (!isAired) return;
+                                      const nextWatched = isWatched ? subIdx : subIdx + 1;
+                                      onSetExtraWatched(item.id, ex.idx, nextWatched);
+                                    }}
+                                    className={`text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0 ${
+                                      isWatched
+                                        ? typeTone.checkBtn
+                                        : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 disabled:opacity-40'
+                                    }`}
+                                  >
+                                    {isWatched ? <Check className="w-3 h-3 inline" /> : '未看'}
+                                  </button>
+                                </div>
+                                <div className="mt-1 text-[11px] text-zinc-500 truncate">
+                                  {detail.title || (hasContent ? '已录详情' : '点击编辑')}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1002,6 +1106,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         {editingExtraObj.airDate}
                       </span>
                     )}
+                    {editingExtraObj &&
+                      (editingExtraObj.adaptRange || (editingExtraObj.adaptedVolumes?.length || 0) > 0) && (
+                        <span className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200/80 px-1.5 py-0.5 rounded shrink-0">
+                          改编：
+                          {editingExtraObj.adaptRange ||
+                            getVolEntries(
+                              editingExtraObj.adaptSourceId ? sourceMap.get(editingExtraObj.adaptSourceId) : undefined
+                            )
+                              .filter((en) => (editingExtraObj.adaptedVolumes || []).includes(en.idx))
+                              .map((en) => en.label)
+                              .join('、')}
+                        </span>
+                      )}
                   </div>
                   <button
                     type="button"
@@ -1166,7 +1283,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <BookMarked className="w-3.5 h-3.5 text-amber-600" />
                   改编自系列原作
                 </div>
-                {item.adaptations.length === 0 ? (
+                {item.adaptations.length === 0 && extraAdaptEntries.length === 0 ? (
                   <p className="text-xs text-zinc-400">暂无关联原作（可在编辑条目中绑定）</p>
                 ) : (
                   <div className="space-y-2">
@@ -1203,25 +1320,126 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         </div>
                       );
                     })}
+                    {extraAdaptEntries.length > 0 && (
+                      <div className="bg-teal-50/40 border border-teal-200/70 rounded-lg p-2.5 space-y-2">
+                        <div className="text-[11px] font-semibold text-teal-900">SP / OVA / 特别篇</div>
+                        <div className="space-y-2">
+                          {extraAdaptEntries.map((ex, exListIdx) => {
+                            const exSrcObj = ex.adaptSourceId ? sourceMap.get(ex.adaptSourceId) : undefined;
+                            const exVolEntries = getVolEntries(exSrcObj).filter((en) =>
+                              (ex.adaptedVolumes || []).includes(en.idx)
+                            );
+                            const exNotes =
+                              Array.isArray(ex.notes) && ex.notes.length > 0
+                                ? ex.notes
+                                : ex.note?.trim()
+                                ? [ex.note.trim()]
+                                : [];
+                            return (
+                              <div
+                                key={`adapt-ex-${ex.idx}`}
+                                className={`space-y-1 ${exListIdx > 0 ? 'pt-2 border-t border-teal-200/50' : ''}`}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="text-xs text-zinc-700 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                                    <span className="font-mono-num font-semibold text-teal-800">
+                                      {ex.epNo}
+                                      {ex.title ? ` · ${ex.title}` : ''}
+                                    </span>
+                                    {ex.adaptRange && <span className="text-zinc-600">{ex.adaptRange}</span>}
+                                  </div>
+                                  {exSrcObj && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onJumpSource(exSrcObj.id, exSrcObj.title, item.id)}
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-700 hover:text-white shrink-0 transition-colors"
+                                    >
+                                      定位原作 <ArrowUpRight className="w-2.5 h-2.5" />
+                                    </button>
+                                  )}
+                                </div>
+                                {exVolEntries.length > 0 && (
+                                  <div className="text-[11px] text-zinc-700">
+                                    <span className="font-medium text-teal-900">涉及卷目：</span>
+                                    <span>{exVolEntries.map((en) => `${en.label}${en.name ? `《${en.name}》` : ''}`).join('、')}</span>
+                                  </div>
+                                )}
+                                {exNotes.length > 0 && (
+                                  <div className="mt-1 px-2 py-1.5 rounded-md bg-white/85 border border-zinc-200/80 space-y-1">
+                                    <div className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-700">
+                                      <StickyNote className="w-3 h-3 text-emerald-600 shrink-0" />
+                                      <span>备注</span>
+                                    </div>
+                                    <ul className="space-y-0.5 text-[11px] text-zinc-600">
+                                      {exNotes.map((n, ni) => (
+                                        <li key={ni} className="whitespace-pre-wrap break-words flex items-start gap-1">
+                                          <span className="text-zinc-400 shrink-0">·</span>
+                                          <span>{n}</span>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
             )}
 
             {/* Links */}
-            <div className="border border-zinc-200 rounded-xl p-4 space-y-2">
+            <div className="border border-zinc-200 rounded-xl p-4 space-y-2.5">
               <div className="text-xs font-semibold text-zinc-800 inline-flex items-center gap-1.5">
                 <Link2 className="w-3.5 h-3.5 text-sky-600" />
                 观看 / 阅读链接
               </div>
-              {item.resolvedLinks.length > 0 ? (
-                <ReadLinks
-                  links={item.resolvedLinks}
-                  fallbackLabel={item.isMediaOnly ? '阅读' : '观看'}
-                  localOpenMode={localOpenMode}
-                  openerCfg={openerCfg}
-                  onToast={onToast}
-                />
+              {item.resolvedLinks.length > 0 || extraWatchLinkGroups.length > 0 ? (
+                <div className="space-y-2.5">
+                  {item.resolvedLinks.length > 0 && (
+                    <ReadLinks
+                      links={item.resolvedLinks}
+                      fallbackLabel={item.isMediaOnly ? '阅读' : '观看'}
+                      localOpenMode={localOpenMode}
+                      openerCfg={openerCfg}
+                      onToast={onToast}
+                    />
+                  )}
+                  {extraWatchLinkGroups.length > 0 && (
+                    <div
+                      className={`space-y-1.5 ${
+                        item.resolvedLinks.length > 0 ? 'pt-2 border-t border-zinc-100' : ''
+                      }`}
+                    >
+                      {extraWatchLinkGroups.map((group) => (
+                        <div key={group.key} className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`text-[10px] font-medium px-1.5 py-0.5 rounded border shrink-0 max-w-[160px] truncate ${
+                              group.type === 'SP'
+                                ? 'bg-violet-50 text-violet-700 border-violet-200/80'
+                                : group.type === '特别篇'
+                                ? 'bg-sky-50 text-sky-700 border-sky-200/80'
+                                : 'bg-teal-50 text-teal-700 border-teal-200/80'
+                            }`}
+                            title={group.label}
+                          >
+                            {group.label}
+                          </span>
+                          <ReadLinks
+                            links={group.links}
+                            fallbackLabel="观看"
+                            localOpenMode={localOpenMode}
+                            openerCfg={openerCfg}
+                            onToast={onToast}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               ) : (
                 <p className="text-xs text-zinc-400">未添加链接</p>
               )}
@@ -1268,7 +1486,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               {item.displayNotes.length > 0 ? (
                 <ul className="space-y-1 text-xs text-zinc-600">
                   {item.displayNotes.map((n, idx) => (
-                    <li key={idx}>· {n}</li>
+                    <li key={idx} className="whitespace-pre-wrap break-words">· {n}</li>
                   ))}
                 </ul>
               ) : (

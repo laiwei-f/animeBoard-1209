@@ -122,6 +122,8 @@ function estimateNodeHeight(item: EnrichedAnime): number {
   let h = 114;
   if (item.seriesPartLabel || item.storyTimelineDesc || item.spinoffAnchorNote) h += 24;
   if (item.adaptations.length > 0) h += 20;
+  const extraTrackCount = item.progressTracks.filter((t) => !t.isMain && !t.isLitOnly).length;
+  if (extraTrackCount > 0) h += extraTrackCount * 17 + 6;
   return h;
 }
 
@@ -705,6 +707,7 @@ export const SeriesMindMapView: React.FC<SeriesMindMapViewProps> = ({
     const tr = item.progressTracks[0];
     const pct = tr && tr.total > 0 ? Math.min(100, Math.round((tr.watched / tr.total) * 100)) : 0;
     const airedPct = tr && tr.total > 0 ? Math.min(100, Math.round((tr.aired / tr.total) * 100)) : 0;
+    const extraTracks = item.progressTracks.filter((t) => !t.isMain && !t.isLitOnly);
     const accentEdge = getEdgeStyle(item.entryKind);
     const timelineMemo = item.storyTimelineDesc || item.spinoffAnchorNote || item.seriesPartLabel;
     const adaptSummary =
@@ -857,6 +860,46 @@ export const SeriesMindMapView: React.FC<SeriesMindMapViewProps> = ({
               style={{ width: `${pct}%`, backgroundColor: accentEdge.stroke }}
             />
           </div>
+
+          {extraTracks.length > 0 && (
+            <div className="pt-0.5 space-y-1">
+              {extraTracks.map((etr) => {
+                const etrPct = etr.total > 0 ? Math.min(100, Math.round((etr.watched / etr.total) * 100)) : 0;
+                const etrAiredPct = etr.total > 0 ? Math.min(100, Math.round((etr.aired / etr.total) * 100)) : 0;
+                const tType = etr.extraType || etr.key;
+                const color =
+                  tType === 'SP'
+                    ? { text: 'text-violet-700', bar: 'bg-violet-600', aired: 'bg-violet-200' }
+                    : tType === '特别篇'
+                    ? { text: 'text-sky-700', bar: 'bg-sky-600', aired: 'bg-sky-200' }
+                    : { text: 'text-teal-700', bar: 'bg-teal-600', aired: 'bg-teal-200' };
+                return (
+                  <div key={etr.key} className="flex items-center gap-1.5 text-[10px] leading-none">
+                    <span
+                      className={`font-medium shrink-0 max-w-[72px] min-w-[36px] truncate ${color.text}`}
+                      title={etr.label}
+                    >
+                      {etr.label}
+                    </span>
+                    <div className="flex-1 h-1 bg-zinc-100 rounded-full overflow-hidden relative min-w-[32px]">
+                      <div
+                        className={`absolute inset-y-0 left-0 ${color.aired}`}
+                        style={{ width: `${etrAiredPct}%` }}
+                      />
+                      <div
+                        className={`absolute inset-y-0 left-0 ${color.bar} rounded-full transition-all`}
+                        style={{ width: `${etrPct}%` }}
+                      />
+                    </div>
+                    <span className="font-mono-num text-zinc-600 shrink-0 tabular-nums">
+                      {etr.watched}/{etr.total}
+                      {etr.stock > 0 && <span className="text-emerald-700 ml-1">囤{etr.stock}</span>}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
     );

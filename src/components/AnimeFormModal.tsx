@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BookMarked,
   BookOpen,
+  Calendar,
   CalendarClock,
   Clapperboard,
   Clock,
@@ -33,7 +34,7 @@ import type {
   SpinoffRelationType,
   VolumeItem,
 } from '../types';
-import { formatDate } from '../utils/date';
+import { formatDate, isFullDateStr, normalizePartialDate } from '../utils/date';
 import { normalizeLinkList } from '../utils/links';
 import {
   isMediaOnlyFormat,
@@ -75,6 +76,7 @@ export interface AnimeFormInitialPreset {
   presetSeriesName?: string;
   presetParentAnimeId?: string;
   presetEntryKind?: EntryKind;
+  focusSection?: 'extras';
 }
 
 interface AnimeFormModalProps {
@@ -97,6 +99,8 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
   onToast,
 }) => {
   const [editId, setEditId] = useState<string | null>(null);
+  const extrasSectionRef = useRef<HTMLDivElement | null>(null);
+  const [highlightExtras, setHighlightExtras] = useState(false);
   const [title, setTitle] = useState('');
   const [seriesName, setSeriesName] = useState('');
   const [entryKind, setEntryKind] = useState<EntryKind>('main');
@@ -236,6 +240,12 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
           count: ex.count,
           airedCount: ex.airedCount,
           watched: ex.watched,
+          adaptRange: ex.adaptRange || '',
+          adaptSourceId: ex.adaptSourceId || '',
+          adaptedVolumes: Array.isArray(ex.adaptedVolumes) ? ex.adaptedVolumes : [],
+          links: ex.links ? ex.links.map((l) => ({ ...l })) : [],
+          notes: ex.notes ? [...ex.notes] : ex.note ? [ex.note] : [],
+          episodeDetails: ex.episodeDetails,
         }))
       );
       setSpecialUpdates(Array.isArray(it.specialUpdates) ? it.specialUpdates.map((sp) => ({ ...sp })) : []);
@@ -301,6 +311,24 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
       setVaInput('');
       setPreservedEpisodes([]);
     }
+  }, [open, preset]);
+
+  useEffect(() => {
+    if (!open || preset?.focusSection !== 'extras') {
+      setHighlightExtras(false);
+      return;
+    }
+    const scrollTimer = window.setTimeout(() => {
+      extrasSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightExtras(true);
+    }, 80);
+    const clearTimer = window.setTimeout(() => {
+      setHighlightExtras(false);
+    }, 1800);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
   }, [open, preset]);
 
   if (!open) return null;
@@ -467,7 +495,22 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
       firstSegWatchedEp: Math.max(0, firstSegWatchedEp),
       watchedEp: isPureLit ? Math.max(0, litWatchedCount) : totalWatchedSum,
       targetEp: Math.max(1, Number(targetEp) || 1),
-      extraEpisodes: isPureLit ? [] : extraEpisodes,
+      extraEpisodes: isPureLit
+        ? []
+        : extraEpisodes.map((ex) => ({
+            ...ex,
+            airDate: normalizePartialDate(ex.airDate),
+            adaptRange: (ex.adaptRange || '').trim(),
+            adaptSourceId: (ex.adaptSourceId || '').trim(),
+            adaptedVolumes: Array.isArray(ex.adaptedVolumes)
+              ? ex.adaptedVolumes.map(Number).filter((n) => !Number.isNaN(n))
+              : [],
+            links: (ex.links || [])
+              .map((l) => ({ label: (l.label || '').trim(), url: (l.url || '').trim() }))
+              .filter((l) => l.url),
+            note: undefined,
+            notes: (ex.notes || []).map((n) => String(n || '').trim()).filter(Boolean),
+          })),
       seasonParts: partsToSave,
       specialUpdates: isPureLit || isCompleted ? [] : specialUpdates,
       hiatuses: isPureLit || isCompleted ? [] : hiatuses,
@@ -1557,7 +1600,14 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
 
                 <div className="p-4 space-y-3.5">
                 {/* Extra Episodes */}
-                <div className="rounded-lg border border-teal-200/80 bg-teal-50/30 p-3 space-y-2">
+                <div
+                  ref={extrasSectionRef}
+                  className={`rounded-lg border p-3 space-y-2 transition-shadow duration-300 ${
+                    highlightExtras
+                      ? 'border-teal-500 bg-teal-50/60 ring-2 ring-teal-400/70'
+                      : 'border-teal-200/80 bg-teal-50/30'
+                  }`}
+                >
                   <div className="flex items-center justify-between">
                     <span className="inline-flex items-center gap-1.5 font-semibold text-teal-900">
                       <Sparkles className="w-3.5 h-3.5 text-teal-600" />
@@ -1565,93 +1615,325 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                     </span>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        const defaultSrcId = adaptations.find((ad) => ad.sourceId)?.sourceId || '';
                         setExtraEpisodes((p) => [
                           ...p,
-                          { type: 'OVA', epNo: `OVA ${p.length + 1}`, title: '', airDate: '', count: 1, watched: 0 },
-                        ])
-                      }
+                          {
+                            type: 'OVA',
+                            epNo: `OVA ${p.length + 1}`,
+                            title: '',
+                            airDate: '',
+                            count: 1,
+                            watched: 0,
+                            adaptRange: '',
+                            adaptSourceId: defaultSrcId,
+                            adaptedVolumes: [],
+                            links: [],
+                            notes: [],
+                          },
+                        ]);
+                      }}
                       className="px-2 py-1 text-[11px] bg-white border border-teal-200 text-teal-800 rounded hover:bg-teal-50"
                     >
                       + 添加特典
                     </button>
                   </div>
-                  {extraEpisodes.map((ex, i) => (
-                    <div key={i} className="grid grid-cols-2 sm:grid-cols-6 gap-2 bg-white p-2 rounded-lg border border-teal-200/70">
-                      <select
-                        value={ex.type}
-                        onChange={(e) =>
-                          setExtraEpisodes((p) => p.map((r, idx) => (idx === i ? { ...r, type: e.target.value } : r)))
-                        }
-                        className="px-2 py-1 bg-white border border-zinc-200 rounded"
-                      >
-                        <option value="OVA">OVA</option>
-                        <option value="OAD">OAD</option>
-                        <option value="SP">SP</option>
-                        <option value="特别篇">特别篇</option>
-                      </select>
-                      <input
-                        type="text"
-                        value={ex.epNo}
-                        onChange={(e) =>
-                          setExtraEpisodes((p) => p.map((r, idx) => (idx === i ? { ...r, epNo: e.target.value } : r)))
-                        }
-                        placeholder="编号如 OVA1"
-                        className="px-2 py-1 bg-white border border-zinc-200 rounded"
-                      />
-                      <input
-                        type="text"
-                        value={ex.title}
-                        onChange={(e) =>
-                          setExtraEpisodes((p) => p.map((r, idx) => (idx === i ? { ...r, title: e.target.value } : r)))
-                        }
-                        placeholder="标题(可选)"
-                        className="px-2 py-1 bg-white border border-zinc-200 rounded"
-                      />
-                      <input
-                        type="date"
-                        value={ex.airDate}
-                        onChange={(e) =>
-                          setExtraEpisodes((p) => p.map((r, idx) => (idx === i ? { ...r, airDate: e.target.value } : r)))
-                        }
-                        className="px-2 py-1 bg-white border border-zinc-200 rounded font-mono-num"
-                      />
-                      <div className="flex items-center gap-1">
-                        <input
-                          type="number"
-                          min={0}
-                          value={ex.watched}
+                  {extraEpisodes.map((ex, i) => {
+                    const exMatchedSrc = seriesSources.find((s) => s.id === ex.adaptSourceId);
+                    const exVolEntries = getVolEntries(exMatchedSrc);
+                    const boundSourceIds = new Set(adaptations.map((ad) => ad.sourceId).filter(Boolean));
+                    const orderedSources = [
+                      ...seriesSources.filter((s) => boundSourceIds.has(s.id)),
+                      ...seriesSources.filter((s) => !boundSourceIds.has(s.id)),
+                    ];
+                    return (
+                    <div key={i} className="bg-white p-2.5 rounded-lg border border-teal-200/70 space-y-2">
+                      <div className="grid grid-cols-2 sm:grid-cols-[76px_96px_1fr_168px_98px_28px] gap-2 items-center">
+                        <select
+                          value={ex.type}
                           onChange={(e) =>
-                            setExtraEpisodes((p) =>
-                              p.map((r, idx) => (idx === i ? { ...r, watched: Math.max(0, Number(e.target.value) || 0) } : r))
-                            )
+                            setExtraEpisodes((p) => p.map((r, idx) => (idx === i ? { ...r, type: e.target.value } : r)))
                           }
-                          className="w-12 px-1.5 py-1 bg-white border border-zinc-200 rounded font-mono-num"
-                          title="已看"
+                          className="px-2 py-1 bg-white border border-zinc-200 rounded text-xs"
+                        >
+                          <option value="OVA">OVA</option>
+                          <option value="OAD">OAD</option>
+                          <option value="SP">SP</option>
+                          <option value="特别篇">特别篇</option>
+                        </select>
+                        <input
+                          type="text"
+                          value={ex.epNo}
+                          onChange={(e) =>
+                            setExtraEpisodes((p) => p.map((r, idx) => (idx === i ? { ...r, epNo: e.target.value } : r)))
+                          }
+                          placeholder="编号如 OVA1"
+                          className="px-2 py-1 bg-white border border-zinc-200 rounded text-xs"
                         />
-                        <span>/</span>
                         <input
-                          type="number"
-                          min={1}
-                          value={ex.count}
+                          type="text"
+                          value={ex.title}
                           onChange={(e) =>
-                            setExtraEpisodes((p) =>
-                              p.map((r, idx) => (idx === i ? { ...r, count: Math.max(1, Number(e.target.value) || 1) } : r))
-                            )
+                            setExtraEpisodes((p) => p.map((r, idx) => (idx === i ? { ...r, title: e.target.value } : r)))
                           }
-                          className="w-12 px-1.5 py-1 bg-white border border-zinc-200 rounded font-mono-num"
-                          title="总集数"
+                          placeholder="标题(可选)"
+                          className="px-2 py-1 bg-white border border-zinc-200 rounded text-xs min-w-0"
+                        />
+                        <div className="relative inline-flex items-center">
+                          <input
+                            type="text"
+                            value={ex.airDate}
+                            onChange={(e) =>
+                              setExtraEpisodes((p) => p.map((r, idx) => (idx === i ? { ...r, airDate: e.target.value } : r)))
+                            }
+                            onBlur={() => {
+                              const norm = normalizePartialDate(ex.airDate);
+                              if (norm !== ex.airDate) {
+                                setExtraEpisodes((p) => p.map((r, idx) => (idx === i ? { ...r, airDate: norm } : r)));
+                              }
+                            }}
+                            placeholder="播出时间 2024 / 2024-05"
+                            title="支持只填年份（2024）、年月（2024-05）或完整日期（2024-05-12）"
+                            className="w-full pl-2 pr-7 py-1 bg-white border border-zinc-200 rounded font-mono-num text-xs focus:outline-none focus:border-zinc-400"
+                          />
+                          <span
+                            className="absolute right-1.5 inline-flex items-center justify-center w-4 h-4 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                            title="选择完整日期"
+                          >
+                            <Calendar className="w-3.5 h-3.5 pointer-events-none" />
+                            <input
+                              type="date"
+                              value={isFullDateStr(ex.airDate) ? ex.airDate : ''}
+                              onChange={(e) => {
+                                if (e.target.value) {
+                                  setExtraEpisodes((p) =>
+                                    p.map((r, idx) => (idx === i ? { ...r, airDate: e.target.value } : r))
+                                  );
+                                }
+                              }}
+                              className="absolute inset-0 opacity-0 cursor-pointer"
+                              tabIndex={-1}
+                              aria-label="选择完整播出日期"
+                            />
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 justify-self-start sm:justify-self-center">
+                          <input
+                            type="number"
+                            min={0}
+                            value={ex.watched}
+                            onChange={(e) =>
+                              setExtraEpisodes((p) =>
+                                p.map((r, idx) =>
+                                  idx === i ? { ...r, watched: Math.max(0, Number(e.target.value) || 0) } : r
+                                )
+                              )
+                            }
+                            className="w-11 px-1.5 py-1 bg-white border border-zinc-200 rounded font-mono-num text-xs"
+                            title="已看"
+                          />
+                          <span className="text-zinc-400 text-xs">/</span>
+                          <input
+                            type="number"
+                            min={1}
+                            value={ex.count}
+                            onChange={(e) =>
+                              setExtraEpisodes((p) =>
+                                p.map((r, idx) =>
+                                  idx === i ? { ...r, count: Math.max(1, Number(e.target.value) || 1) } : r
+                                )
+                              )
+                            }
+                            className="w-11 px-1.5 py-1 bg-white border border-zinc-200 rounded font-mono-num text-xs"
+                            title="总集数"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setExtraEpisodes((p) => p.filter((_, idx) => idx !== i))}
+                          className="justify-self-end p-1 text-zinc-400 hover:text-red-600"
+                          title="删除此特典"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                          <span className="text-[11px] font-medium text-teal-800 shrink-0">改编卷数</span>
+                          {seriesSources.length > 0 && (
+                            <select
+                              value={ex.adaptSourceId || ''}
+                              onChange={(e) =>
+                                setExtraEpisodes((p) =>
+                                  p.map((r, idx) =>
+                                    idx === i
+                                      ? { ...r, adaptSourceId: e.target.value, adaptedVolumes: [] }
+                                      : r
+                                  )
+                                )
+                              }
+                              className="sm:max-w-[240px] px-2 py-1 bg-zinc-50/70 border border-zinc-200 rounded text-xs focus:outline-none focus:bg-white focus:border-zinc-400"
+                            >
+                              <option value="">（关联原作以勾选卷目）</option>
+                              {orderedSources.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {boundSourceIds.has(s.id) ? '★ ' : ''}[{s.seriesName || '独立'}] {s.type} · {s.title}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <input
+                            type="text"
+                            value={ex.adaptRange || ''}
+                            onChange={(e) =>
+                              setExtraEpisodes((p) => p.map((r, idx) => (idx === i ? { ...r, adaptRange: e.target.value } : r)))
+                            }
+                            placeholder="可选，如：第7卷 / 外传1 / 漫画第12~14话"
+                            className="flex-1 min-w-0 px-2 py-1 bg-zinc-50/70 border border-zinc-200 rounded text-xs focus:outline-none focus:bg-white focus:border-zinc-400"
+                          />
+                        </div>
+
+                        {exVolEntries.length > 0 && (
+                          <div className="pt-1 border-t border-teal-100/80 space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] text-zinc-500">
+                              <span>勾选涉及的具体卷目：</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const picked = exVolEntries.filter((en) =>
+                                    (ex.adaptedVolumes || []).includes(en.idx)
+                                  );
+                                  const txt = buildRangeTextFromPicked(picked);
+                                  if (txt) {
+                                    setExtraEpisodes((p) =>
+                                      p.map((r, idx) => (idx === i ? { ...r, adaptRange: txt } : r))
+                                    );
+                                  }
+                                }}
+                                className="text-teal-800 underline hover:text-teal-950"
+                              >
+                                按勾选生成区间文本
+                              </button>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                              {exVolEntries.map((en) => {
+                                const checked = (ex.adaptedVolumes || []).includes(en.idx);
+                                return (
+                                  <label
+                                    key={en.idx}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] cursor-pointer ${
+                                      checked
+                                        ? 'bg-teal-700 text-white border-teal-700'
+                                        : 'bg-white text-zinc-700 border-zinc-200 hover:border-teal-300'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      className="hidden"
+                                      checked={checked}
+                                      onChange={() => {
+                                        const cur = ex.adaptedVolumes || [];
+                                        const next = checked
+                                          ? cur.filter((x) => x !== en.idx)
+                                          : [...cur, en.idx];
+                                        setExtraEpisodes((p) =>
+                                          p.map((r, idx) =>
+                                            idx === i ? { ...r, adaptedVolumes: next } : r
+                                          )
+                                        );
+                                      }}
+                                    />
+                                    <span>
+                                      {en.label}
+                                      {en.name ? `·${en.name}` : ''}
+                                    </span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="border-t border-teal-100 pt-1.5">
+                        <LinkListEditor
+                          links={ex.links || []}
+                          title="观看地址（可添加多个）"
+                          onChange={(nextLinks) =>
+                            setExtraEpisodes((p) => p.map((r, idx) => (idx === i ? { ...r, links: nextLinks } : r)))
+                          }
                         />
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setExtraEpisodes((p) => p.filter((_, idx) => idx !== i))}
-                        className="justify-self-end p-1 text-zinc-400 hover:text-red-600"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+
+                      <div className="border-t border-teal-100 pt-1.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-teal-800">
+                            备注（可添加多条）
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExtraEpisodes((p) =>
+                                p.map((r, idx) =>
+                                  idx === i ? { ...r, notes: [...(r.notes || []), ''] } : r
+                                )
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-zinc-700 bg-white border border-zinc-200 rounded-md hover:bg-zinc-50"
+                          >
+                            <Plus className="w-3 h-3" /> 添加备注
+                          </button>
+                        </div>
+                        {(ex.notes || []).length > 0 && (
+                          <div className="space-y-1.5">
+                            {(ex.notes || []).map((noteVal, ni) => (
+                              <div key={ni} className="flex items-start gap-1.5">
+                                <textarea
+                                  rows={1}
+                                  value={noteVal}
+                                  onChange={(e) =>
+                                    setExtraEpisodes((p) =>
+                                      p.map((r, idx) =>
+                                        idx === i
+                                          ? {
+                                              ...r,
+                                              notes: (r.notes || []).map((v, vi) =>
+                                                vi === ni ? e.target.value : v
+                                              ),
+                                            }
+                                          : r
+                                      )
+                                    )
+                                  }
+                                  placeholder="如：附赠于蓝光第3卷 / 观看顺序提示 / 提取码等"
+                                  className="flex-1 min-w-0 px-2 py-1 bg-zinc-50/70 border border-zinc-200 rounded text-xs focus:outline-none focus:bg-white focus:border-zinc-400 resize-y"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExtraEpisodes((p) =>
+                                      p.map((r, idx) =>
+                                        idx === i
+                                          ? { ...r, notes: (r.notes || []).filter((_, vi) => vi !== ni) }
+                                          : r
+                                      )
+                                    )
+                                  }
+                                  className="p-1 text-zinc-400 hover:text-red-600 shrink-0"
+                                  title="删除此条备注"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
 
                 {/* Season Parts (when not completed) */}
