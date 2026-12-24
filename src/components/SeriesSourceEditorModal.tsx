@@ -468,19 +468,13 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
           ))}
         </datalist>
 
-        <div className="relative flex-1 min-h-0 overflow-hidden bg-gradient-to-br from-indigo-100/40 via-stone-50 to-amber-100/35">
-          <div
-            className="pointer-events-none absolute -top-20 -left-16 w-72 h-72 rounded-full bg-indigo-200/35 blur-3xl"
-            aria-hidden="true"
-          />
-          <div
-            className="pointer-events-none absolute top-1/3 -right-16 w-80 h-80 rounded-full bg-rose-200/30 blur-3xl"
-            aria-hidden="true"
-          />
-          <div
-            className="pointer-events-none absolute -bottom-20 left-1/3 w-72 h-72 rounded-full bg-teal-200/30 blur-3xl"
-            aria-hidden="true"
-          />
+        <div
+          className="relative flex-1 min-h-0 overflow-hidden bg-gradient-to-br from-indigo-100/40 via-stone-50 to-amber-100/35"
+          style={{
+            backgroundImage:
+              'radial-gradient(circle at 8% 10%, rgba(199,210,254,0.42), transparent 38%), radial-gradient(circle at 92% 38%, rgba(254,205,211,0.34), transparent 40%), radial-gradient(circle at 42% 94%, rgba(153,246,228,0.32), transparent 40%)',
+          }}
+        >
           <div className="relative h-full overflow-y-auto p-6 space-y-4">
           {visibleIndices.length === 0 ? (
             <div className="text-center py-12 text-xs text-zinc-400 space-y-3">
@@ -520,7 +514,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
                     boxShadow:
                       'inset 0 1px 0 rgba(255,255,255,0.85), 0 8px 22px -10px rgba(15,23,42,0.1)',
                   }}
-                  className="border-[1.5px] rounded-2xl overflow-hidden backdrop-blur-md transition-all"
+                  className="border-[1.5px] rounded-2xl overflow-hidden transition-shadow"
                 >
                   <div
                     onClick={() => toggleExpand(src.id)}
@@ -528,7 +522,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
                       backgroundColor: theme.headerBg,
                       borderColor: theme.sectionBorder,
                     }}
-                    className={`px-4 py-3 flex items-center justify-between gap-2 cursor-pointer backdrop-blur-md ${
+                    className={`px-4 py-3 flex items-center justify-between gap-2 cursor-pointer ${
                       isOpen ? 'border-b' : ''
                     }`}
                   >
@@ -593,7 +587,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
                   </div>
 
                   {isOpen && (
-                    <div className="p-4 space-y-3 text-xs bg-white/55 backdrop-blur-sm">
+                    <div className="p-4 space-y-3 text-xs bg-white/80">
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <label className="space-y-1">
                           <span className="text-zinc-600 font-medium">所属系列（支持 大系列/子系列）</span>

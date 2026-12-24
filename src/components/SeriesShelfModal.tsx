@@ -371,20 +371,14 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
           </div>
         </div>
 
-        {/* Body with subtle ambient gradient canvas so frosted-glass series panels visibly diffuse soft tones */}
-        <div className="relative flex-1 min-h-0 overflow-hidden bg-gradient-to-br from-indigo-100/40 via-stone-50 to-amber-100/35">
-          <div
-            className="pointer-events-none absolute -top-24 -left-16 w-80 h-80 rounded-full bg-indigo-200/35 blur-3xl"
-            aria-hidden="true"
-          />
-          <div
-            className="pointer-events-none absolute top-1/3 -right-16 w-96 h-96 rounded-full bg-rose-200/30 blur-3xl"
-            aria-hidden="true"
-          />
-          <div
-            className="pointer-events-none absolute -bottom-24 left-1/3 w-80 h-80 rounded-full bg-teal-200/30 blur-3xl"
-            aria-hidden="true"
-          />
+        {/* Body with lightweight radial ambient tint (no heavy blur-3xl DOM layers) */}
+        <div
+          className="relative flex-1 min-h-0 overflow-hidden bg-gradient-to-br from-indigo-100/40 via-stone-50 to-amber-100/35"
+          style={{
+            backgroundImage:
+              'radial-gradient(circle at 8% 8%, rgba(199,210,254,0.42), transparent 38%), radial-gradient(circle at 92% 38%, rgba(254,205,211,0.34), transparent 40%), radial-gradient(circle at 42% 94%, rgba(153,246,228,0.32), transparent 40%)',
+          }}
+        >
           <div className="relative h-full overflow-y-auto p-6 space-y-5">
           {parentGroups.length === 0 ? (
             <div className="text-center py-16 text-xs text-zinc-400 space-y-2">
@@ -407,14 +401,14 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                     boxShadow:
                       'inset 0 1px 0 rgba(255,255,255,0.85), 0 8px 24px -10px rgba(15,23,42,0.1)',
                   }}
-                  className="rounded-2xl border-[1.5px] backdrop-blur-md overflow-hidden transition-all"
+                  className="rounded-2xl border-[1.5px] overflow-hidden transition-shadow"
                 >
                   <div
                     style={{
                       backgroundColor: theme.headerBg,
                       borderColor: theme.sectionBorder,
                     }}
-                    className="px-4 py-3 border-b backdrop-blur-md flex items-center justify-between flex-wrap gap-2"
+                    className="px-4 py-3 border-b flex items-center justify-between flex-wrap gap-2"
                   >
                     <button
                       type="button"
@@ -443,10 +437,10 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                       <button
                         type="button"
                         onClick={() => toggleCompare(parentCmpKey)}
-                        className={`px-2.5 py-1 rounded-md border backdrop-blur-xs transition-colors ${
+                        className={`px-2.5 py-1 rounded-md border transition-colors ${
                           isParentCmp
                             ? 'bg-red-50/90 border-red-300 text-red-700 font-medium'
-                            : 'bg-white/75 border-white/80 text-zinc-700 hover:bg-white'
+                            : 'bg-white/85 border-white/80 text-zinc-700 hover:bg-white'
                         }`}
                       >
                         {isParentCmp ? '✓ 对比中' : '+ 对比整系'}
@@ -457,14 +451,14 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                           onFilterBoardBySeries(pg.parent);
                           onClose();
                         }}
-                        className="px-2.5 py-1 bg-white/75 hover:bg-white border border-white/80 backdrop-blur-xs rounded-md text-zinc-700 transition-colors"
+                        className="px-2.5 py-1 bg-white/85 hover:bg-white border border-white/80 rounded-md text-zinc-700 transition-colors"
                       >
                         看板筛选此系
                       </button>
                       <button
                         type="button"
                         onClick={() => onOpenEditor(pg.parent, null)}
-                        className="px-2.5 py-1 bg-white/75 hover:bg-white border border-white/80 backdrop-blur-xs rounded-md text-zinc-700 transition-colors"
+                        className="px-2.5 py-1 bg-white/85 hover:bg-white border border-white/80 rounded-md text-zinc-700 transition-colors"
                       >
                         编辑本系
                       </button>
@@ -524,7 +518,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                                       boxShadow:
                                         'inset 0 1px 0 rgba(255,255,255,0.9), 0 2px 10px -4px rgba(15,23,42,0.06)',
                                     }}
-                                    className="border backdrop-blur-sm rounded-xl p-4 flex flex-col justify-between gap-3 cursor-pointer transition-all hover:shadow-md hover:-translate-y-0.5"
+                                    className="border rounded-xl p-4 flex flex-col justify-between gap-3 cursor-pointer transition-all hover:shadow-md hover:-translate-y-0.5"
                                   >
                                     <div className="space-y-1.5">
                                       <div className="flex items-start justify-between gap-2">
@@ -1018,7 +1012,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                         return (
                           <div
                             key={k}
-                            className={`border rounded-xl p-3 space-y-2 shadow-xs backdrop-blur-sm ${ks.card}`}
+                            className={`border rounded-xl p-3 space-y-2 shadow-xs ${ks.card}`}
                           >
                             <div className="flex items-center justify-between text-xs gap-1">
                               <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded border ${ks.badge}`}>

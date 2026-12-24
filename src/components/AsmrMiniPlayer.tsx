@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Clock,
   Globe,
@@ -35,6 +35,7 @@ import {
   clampAsmrSubtitleDrawerHeight,
   clampAsmrSubtitleFontSize,
   clampAsmrSubtitleLineHeight,
+  findActiveSubtitleCue,
   formatDurationSec,
   loadAsmrSubtitlePrefs,
   resolveAsmrSubtitleFontFamily,
@@ -43,6 +44,7 @@ import {
   type AsmrSubtitlePrefs,
   type SubtitleCue,
 } from '../utils/asmr';
+import { getAsmrPlaybackSnapshot, subscribeAsmrPlayback } from '../utils/asmrPlaybackStore';
 import { AsmrCoverThumb } from './AsmrCoverThumb';
 
 export type AsmrLoopMode = 'list' | 'single' | 'stop_after_track';
@@ -54,16 +56,12 @@ interface AsmrMiniPlayerProps {
   totalAudioTracks: number;
   isPlaying: boolean;
   isLoading: boolean;
-  currentTime: number;
-  duration: number;
   volume: number;
   muted: boolean;
   playbackRate: number;
   loopMode: AsmrLoopMode;
-  sleepRemainingSec: number | null;
   sleepStopAfterTrack: boolean;
   cues: SubtitleCue[];
-  activeCue: SubtitleCue | null;
   subtitleTitle?: string;
   onTogglePlay: () => void;
   onPrevTrack: () => void;
@@ -88,23 +86,19 @@ const DISPLAY_MODE_OPTIONS: Array<{ key: AsmrSubtitleDisplayMode; label: string;
   { key: 'both', label: '双显', title: '同时显示完整台本与下方单行字幕' },
 ];
 
-export const AsmrMiniPlayer: React.FC<AsmrMiniPlayerProps> = ({
+export const AsmrMiniPlayer: React.FC<AsmrMiniPlayerProps> = React.memo(({
   work,
   track,
   trackIndex,
   totalAudioTracks,
   isPlaying,
   isLoading,
-  currentTime,
-  duration,
   volume,
   muted,
   playbackRate,
   loopMode,
-  sleepRemainingSec,
   sleepStopAfterTrack,
   cues,
-  activeCue,
   subtitleTitle,
   onTogglePlay,
   onPrevTrack,
@@ -118,6 +112,15 @@ export const AsmrMiniPlayer: React.FC<AsmrMiniPlayerProps> = ({
   onOpenWorkDetail,
   onClosePlayer,
 }) => {
+  const { currentTime, duration, sleepRemainingSec } = useSyncExternalStore(
+    subscribeAsmrPlayback,
+    getAsmrPlaybackSnapshot,
+    getAsmrPlaybackSnapshot
+  );
+  const activeCue = useMemo(
+    () => findActiveSubtitleCue(cues, currentTime),
+    [cues, currentTime]
+  );
   const [subtitlePrefs, setSubtitlePrefs] = useState<AsmrSubtitlePrefs>(() => loadAsmrSubtitlePrefs());
   const [showSubtitleDrawer, setShowSubtitleDrawer] = useState(
     () => loadAsmrSubtitlePrefs().displayMode !== 'single'
@@ -1225,4 +1228,4 @@ export const AsmrMiniPlayer: React.FC<AsmrMiniPlayerProps> = ({
       </div>
     </div>
   );
-};
+});

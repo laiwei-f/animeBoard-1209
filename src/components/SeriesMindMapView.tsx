@@ -188,7 +188,7 @@ interface SourceAnchorNode {
   h: number;
 }
 
-export const SeriesMindMapView: React.FC<SeriesMindMapViewProps> = ({
+export const SeriesMindMapView: React.FC<SeriesMindMapViewProps> = React.memo(({
   items,
   seriesSources,
   selectedId,
@@ -1443,4 +1443,4 @@ export const SeriesMindMapView: React.FC<SeriesMindMapViewProps> = ({
       </div>
     </div>
   );
-};
+});

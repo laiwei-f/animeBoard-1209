@@ -63,13 +63,21 @@ import type {
   VolKind,
 } from './types';
 import {
-  findActiveSubtitleCue,
   findMatchingSubtitleTrack,
   loadAsmrSubtitleText,
   parseSubtitleCues,
   resolveAsmrPlayableAudioUrl,
   type SubtitleCue,
 } from './utils/asmr';
+import {
+  clearAsmrQuickPosition,
+  loadAsmrQuickPosition,
+  resetAsmrPlaybackSnapshot,
+  saveAsmrQuickPosition,
+  setAsmrPlaybackDuration,
+  setAsmrPlaybackTime,
+  setAsmrSleepRemaining,
+} from './utils/asmrPlaybackStore';
 import {
   deleteLocalCover,
   getAllLocalCoverIds,
@@ -137,7 +145,30 @@ interface ImportCandidate {
 }
 
 export default function App() {
-  const initialStore = useMemo(() => loadInitialStore(), []);
+  const initialStore = useMemo(() => {
+    const loaded = loadInitialStore();
+    const quick = loadAsmrQuickPosition();
+    if (!quick || !Array.isArray(loaded.pureAsmrList) || loaded.pureAsmrList.length === 0) {
+      return loaded;
+    }
+    const storeSavedAt = loaded.savedAt || 0;
+    if (quick.savedAt <= storeSavedAt) return loaded;
+    const mergedAsmr = loaded.pureAsmrList.map((w) => {
+      if (w.id !== quick.workId) return w;
+      const audioTracks = w.tracks.filter((t) => t.kind === 'audio');
+      const idx = audioTracks.findIndex((t) => t.id === quick.trackId);
+      if (idx < 0) return w;
+      return {
+        ...w,
+        watchedTrackIdx: idx,
+        lastPositionSec: quick.positionSec,
+        tracks: w.tracks.map((t) =>
+          t.id === quick.trackId ? { ...t, lastPositionSec: quick.positionSec } : t
+        ),
+      };
+    });
+    return { ...loaded, pureAsmrList: mergedAsmr };
+  }, []);
   const [animeList, setAnimeList] = useState<AnimeItem[]>(initialStore.animeList);
   const [seriesSources, setSeriesSources] = useState<SeriesSource[]>(initialStore.seriesSources);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>(initialStore.calendarEvents);
@@ -1561,18 +1592,17 @@ export default function App() {
   const asmrSwappingSrcRef = useRef(false);
   const asmrLastProgressPersistAtRef = useRef(0);
 
+  const asmrSleepRemainingRef = useRef<number | null>(null);
   const [asmrExternalOpenWorkId, setAsmrExternalOpenWorkId] = useState<string | null>(null);
   const [asmrActive, setAsmrActive] = useState<{ workId: string; trackId: string } | null>(null);
   asmrActiveRef.current = asmrActive;
   const [asmrPlaying, setAsmrPlaying] = useState(false);
   const [asmrLoading, setAsmrLoading] = useState(false);
-  const [asmrCurrentTime, setAsmrCurrentTime] = useState(0);
-  const [asmrDuration, setAsmrDuration] = useState(0);
   const [asmrVolume, setAsmrVolume] = useState(0.85);
   const [asmrMuted, setAsmrMuted] = useState(false);
   const [asmrPlaybackRate, setAsmrPlaybackRate] = useState(1.0);
   const [asmrLoopMode, setAsmrLoopMode] = useState<AsmrLoopMode>('list');
-  const [asmrSleepRemainingSec, setAsmrSleepRemainingSec] = useState<number | null>(null);
+  const [asmrSleepActive, setAsmrSleepActive] = useState(false);
   const [asmrSleepStopAfterTrack, setAsmrSleepStopAfterTrack] = useState(false);
   const [asmrCues, setAsmrCues] = useState<SubtitleCue[]>([]);
   const [asmrSubtitleTitle, setAsmrSubtitleTitle] = useState('');
@@ -1595,6 +1625,7 @@ export default function App() {
   const persistAsmrTrackPosition = useCallback(
     (workId: string, trackId: string, positionSec: number) => {
       const safePos = Math.max(0, Number.isFinite(positionSec) ? Math.round(positionSec * 10) / 10 : 0);
+      clearAsmrQuickPosition();
       updatePureAsmrQuietly((prev) => {
         let changed = false;
         const next = prev.map((w) => {
@@ -1668,11 +1699,6 @@ export default function App() {
     return activeAsmrAudioTracks.findIndex((t) => t.id === activeAsmrTrack.id);
   }, [activeAsmrAudioTracks, activeAsmrTrack]);
 
-  const activeAsmrCue = useMemo(
-    () => findActiveSubtitleCue(asmrCues, asmrCurrentTime),
-    [asmrCues, asmrCurrentTime]
-  );
-
   const handleCloseAsmrPlayer = useCallback(() => {
     const prevActive = asmrActiveRef.current;
     if (prevActive) {
@@ -1692,12 +1718,12 @@ export default function App() {
     }
     asmrSwappingSrcRef.current = false;
     asmrActiveRef.current = null;
+    asmrSleepRemainingRef.current = null;
+    resetAsmrPlaybackSnapshot();
     setAsmrActive(null);
     setAsmrPlaying(false);
     setAsmrLoading(false);
-    setAsmrCurrentTime(0);
-    setAsmrDuration(0);
-    setAsmrSleepRemainingSec(null);
+    setAsmrSleepActive(false);
     setAsmrSleepStopAfterTrack(false);
     setAsmrCues([]);
     setAsmrSubtitleTitle('');
@@ -1852,8 +1878,8 @@ export default function App() {
       asmrActiveRef.current = { workId: freshWork.id, trackId: freshTrack.id };
       setAsmrLoading(true);
       setAsmrActive({ workId: freshWork.id, trackId: freshTrack.id });
-      setAsmrCurrentTime(resumeSec);
-      setAsmrDuration(freshTrack.durationSec || 0);
+      setAsmrPlaybackTime(resumeSec);
+      setAsmrPlaybackDuration(freshTrack.durationSec || 0);
       setAsmrCues([]);
       setAsmrSubtitleTitle('');
 
@@ -1880,7 +1906,7 @@ export default function App() {
           const d = audio.duration;
           const target = Number.isFinite(d) && d > 0 && resumeSec >= d - 1.5 ? 0 : resumeSec;
           audio.currentTime = target;
-          setAsmrCurrentTime(target);
+          setAsmrPlaybackTime(target);
           asmrPendingResumeRef.current = null;
         }
 
@@ -1892,7 +1918,7 @@ export default function App() {
               const rawTarget = asmrPendingResumeRef.current.targetSec;
               const target = Number.isFinite(d) && d > 0 && rawTarget >= d - 1.5 ? 0 : rawTarget;
               audio.currentTime = target;
-              setAsmrCurrentTime(target);
+              setAsmrPlaybackTime(target);
               asmrPendingResumeRef.current = null;
             }
             setAsmrPlaying(true);
@@ -1976,7 +2002,7 @@ export default function App() {
       const safeSec = Math.max(0, Number.isFinite(sec) ? sec : 0);
       asmrPendingResumeRef.current = null;
       audio.currentTime = safeSec;
-      setAsmrCurrentTime(safeSec);
+      setAsmrPlaybackTime(safeSec);
       const active = asmrActiveRef.current;
       if (active) {
         persistAsmrTrackPosition(active.workId, active.trackId, safeSec);
@@ -2019,40 +2045,51 @@ export default function App() {
   const handleSetAsmrSleepTimer = useCallback(
     (mode: 'off' | '15' | '30' | '60' | 'track') => {
       if (mode === 'off') {
-        setAsmrSleepRemainingSec(null);
+        asmrSleepRemainingRef.current = null;
+        setAsmrSleepRemaining(null);
+        setAsmrSleepActive(false);
         setAsmrSleepStopAfterTrack(false);
         showToast('已关闭助眠定时');
       } else if (mode === 'track') {
-        setAsmrSleepRemainingSec(null);
+        asmrSleepRemainingRef.current = null;
+        setAsmrSleepRemaining(null);
+        setAsmrSleepActive(false);
         setAsmrSleepStopAfterTrack(true);
         showToast('将在播完当前音轨后自动停止');
       } else {
         const mins = Number(mode);
+        const totalSec = mins * 60;
+        asmrSleepRemainingRef.current = totalSec;
+        setAsmrSleepRemaining(totalSec);
         setAsmrSleepStopAfterTrack(false);
-        setAsmrSleepRemainingSec(mins * 60);
+        setAsmrSleepActive(true);
         showToast(`已设置 ${mins} 分钟助眠定时关闭`);
       }
     },
     [showToast]
   );
 
-  // Sleep countdown ticker
+  // Sleep countdown ticker (single stable interval, updates external store only)
   useEffect(() => {
-    if (asmrSleepRemainingSec === null || asmrSleepRemainingSec <= 0 || !asmrPlaying) return;
+    if (!asmrSleepActive || !asmrPlaying) return;
     const timer = window.setInterval(() => {
-      setAsmrSleepRemainingSec((prev) => {
-        if (prev === null) return null;
-        if (prev <= 1) {
-          if (asmrAudioRef.current) asmrAudioRef.current.pause();
-          setAsmrPlaying(false);
-          showToast('助眠定时结束，已自动暂停播放');
-          return null;
-        }
-        return prev - 1;
-      });
+      const prev = asmrSleepRemainingRef.current;
+      if (prev === null) return;
+      if (prev <= 1) {
+        asmrSleepRemainingRef.current = null;
+        setAsmrSleepRemaining(null);
+        setAsmrSleepActive(false);
+        if (asmrAudioRef.current) asmrAudioRef.current.pause();
+        setAsmrPlaying(false);
+        showToast('助眠定时结束，已自动暂停播放');
+        return;
+      }
+      const next = prev - 1;
+      asmrSleepRemainingRef.current = next;
+      setAsmrSleepRemaining(next);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [asmrSleepRemainingSec, asmrPlaying, showToast]);
+  }, [asmrSleepActive, asmrPlaying, showToast]);
 
   const handleAsmrAudioEnded = useCallback(() => {
     const audio = asmrAudioRef.current;
@@ -3057,13 +3094,13 @@ export default function App() {
           onLoadedMetadata={(e) => {
             const audioEl = e.currentTarget;
             const d = audioEl.duration;
-            if (Number.isFinite(d) && d > 0) setAsmrDuration(d);
+            if (Number.isFinite(d) && d > 0) setAsmrPlaybackDuration(d);
             const pending = asmrPendingResumeRef.current;
             if (pending && pending.seq === asmrPlaySeqRef.current) {
               const target =
                 Number.isFinite(d) && d > 0 && pending.targetSec >= d - 1.5 ? 0 : pending.targetSec;
               audioEl.currentTime = target;
-              setAsmrCurrentTime(target);
+              setAsmrPlaybackTime(target);
               asmrPendingResumeRef.current = null;
             }
             setAsmrLoading(false);
@@ -3075,12 +3112,12 @@ export default function App() {
               return;
             }
             const cur = audioEl.currentTime || 0;
-            setAsmrCurrentTime(cur);
+            setAsmrPlaybackTime(cur);
             const active = asmrActiveRef.current;
             const now = Date.now();
             if (active && cur >= 0.5 && now - asmrLastProgressPersistAtRef.current >= 3000) {
               asmrLastProgressPersistAtRef.current = now;
-              persistAsmrTrackPosition(active.workId, active.trackId, cur);
+              saveAsmrQuickPosition(active.workId, active.trackId, cur);
             }
           }}
           onWaiting={() => setAsmrLoading(true)}
@@ -3092,7 +3129,7 @@ export default function App() {
               const target =
                 Number.isFinite(d) && d > 0 && pending.targetSec >= d - 1.5 ? 0 : pending.targetSec;
               audioEl.currentTime = target;
-              setAsmrCurrentTime(target);
+              setAsmrPlaybackTime(target);
               asmrPendingResumeRef.current = null;
             }
             setAsmrLoading(false);
@@ -3125,16 +3162,12 @@ export default function App() {
             totalAudioTracks={activeAsmrAudioTracks.length}
             isPlaying={asmrPlaying}
             isLoading={asmrLoading}
-            currentTime={asmrCurrentTime}
-            duration={asmrDuration}
             volume={asmrVolume}
             muted={asmrMuted}
             playbackRate={asmrPlaybackRate}
             loopMode={asmrLoopMode}
-            sleepRemainingSec={asmrSleepRemainingSec}
             sleepStopAfterTrack={asmrSleepStopAfterTrack}
             cues={asmrCues}
-            activeCue={activeAsmrCue}
             subtitleTitle={asmrSubtitleTitle}
             onTogglePlay={handleToggleAsmrPlay}
             onPrevTrack={handlePrevAsmrTrack}
@@ -3270,183 +3303,196 @@ export default function App() {
         </div>
       )}
 
-      {/* Modals */}
-      <AnimeFormModal
-        open={Boolean(formPreset)}
-        onClose={() => setFormPreset(null)}
-        preset={formPreset}
-        animeList={animeList}
-        seriesSources={seriesSources}
-        onSave={handleSaveAnime}
-        onToast={showToast}
-      />
+      {/* Modals (conditionally mounted when open to avoid idle hook/memo work) */}
+      {formPreset && (
+        <AnimeFormModal
+          open={true}
+          onClose={() => setFormPreset(null)}
+          preset={formPreset}
+          animeList={animeList}
+          seriesSources={seriesSources}
+          onSave={handleSaveAnime}
+          onToast={showToast}
+        />
+      )}
 
-      <SeriesShelfModal
-        open={shelfOpen}
-        onClose={() => {
-          setShelfOpen(false);
-          setShelfInitialDetailId(null);
-          setShelfInitialPreviewAnimeId(null);
-        }}
-        seriesSources={seriesSources}
-        animeList={animeList}
-        initialDetailSourceId={shelfInitialDetailId}
-        initialPreviewAnimeId={shelfInitialPreviewAnimeId}
-        localOpenMode={localOpenMode}
-        openerCfg={openerCfg}
-        onPlusSourceKind={handlePlusSourceKind}
-        onToggleVolumeRead={handleToggleVolumeRead}
-        onAddVolumeNote={handleAddVolumeNote}
-        onDeleteVolumeNote={handleDeleteVolumeNote}
-        onMoveSource={handleMoveSource}
-        onOpenEditor={(seriesScope, editSourceId) =>
-          setSourceEditorState({ open: true, seriesScope, editSourceId })
-        }
-        onFilterBoardBySeries={(sName) => {
-          if (viewMode === 'manga' || viewMode === 'asmr') {
-            setViewMode(lastBoardViewRef.current);
+      {shelfOpen && (
+        <SeriesShelfModal
+          open={true}
+          onClose={() => {
+            setShelfOpen(false);
+            setShelfInitialDetailId(null);
+            setShelfInitialPreviewAnimeId(null);
+          }}
+          seriesSources={seriesSources}
+          animeList={animeList}
+          initialDetailSourceId={shelfInitialDetailId}
+          initialPreviewAnimeId={shelfInitialPreviewAnimeId}
+          localOpenMode={localOpenMode}
+          openerCfg={openerCfg}
+          onPlusSourceKind={handlePlusSourceKind}
+          onToggleVolumeRead={handleToggleVolumeRead}
+          onAddVolumeNote={handleAddVolumeNote}
+          onDeleteVolumeNote={handleDeleteVolumeNote}
+          onMoveSource={handleMoveSource}
+          onOpenEditor={(seriesScope, editSourceId) =>
+            setSourceEditorState({ open: true, seriesScope, editSourceId })
           }
-          setSeriesFilter(sName);
-        }}
-        onJumpAnimeOnBoard={(animeId) => handleLocateAnimeInBoard(animeId, true)}
-        onToast={showToast}
-      />
+          onFilterBoardBySeries={(sName) => {
+            if (viewMode === 'manga' || viewMode === 'asmr') {
+              setViewMode(lastBoardViewRef.current);
+            }
+            setSeriesFilter(sName);
+          }}
+          onJumpAnimeOnBoard={(animeId) => handleLocateAnimeInBoard(animeId, true)}
+          onToast={showToast}
+        />
+      )}
 
-      <SeriesSourceEditorModal
-        open={sourceEditorState.open}
-        onClose={() => setSourceEditorState({ open: false, seriesScope: null, editSourceId: null })}
-        seriesSources={seriesSources}
-        seriesScope={sourceEditorState.seriesScope}
-        editSourceId={sourceEditorState.editSourceId}
-        onSaveSources={(nextSources) => commitStore(animeList, nextSources, calendarEvents)}
-        onToast={showToast}
-      />
+      {sourceEditorState.open && (
+        <SeriesSourceEditorModal
+          open={true}
+          onClose={() => setSourceEditorState({ open: false, seriesScope: null, editSourceId: null })}
+          seriesSources={seriesSources}
+          seriesScope={sourceEditorState.seriesScope}
+          editSourceId={sourceEditorState.editSourceId}
+          onSaveSources={(nextSources) => commitStore(animeList, nextSources, calendarEvents)}
+          onToast={showToast}
+        />
+      )}
 
-      <CalendarModal
-        open={calendarOpen}
-        onClose={() => setCalendarOpen(false)}
-        animeList={animeList}
-        seriesSources={seriesSources}
-        calendarEvents={calendarEvents}
-        onSaveEvent={(ev) => {
-          const exists = calendarEvents.some((x) => x.id === ev.id);
-          const next = exists
-            ? calendarEvents.map((x) => (x.id === ev.id ? ev : x))
-            : [...calendarEvents, ev];
-          commitStore(animeList, seriesSources, next);
-          showToast(exists ? '已更新日历事件' : '已添加日历事件');
-        }}
-        onDeleteEvent={(evId) => {
-          commitStore(
-            animeList,
-            seriesSources,
-            calendarEvents.filter((x) => x.id !== evId)
-          );
-          showToast('已删除日历事件');
-        }}
-        onJumpAnime={(animeId) => handleLocateAnimeInBoard(animeId, true)}
-        notifEnabled={notifEnabled}
-        onToggleNotif={handleToggleNotif}
-        onToast={showToast}
-      />
+      {calendarOpen && (
+        <CalendarModal
+          open={true}
+          onClose={() => setCalendarOpen(false)}
+          animeList={animeList}
+          seriesSources={seriesSources}
+          calendarEvents={calendarEvents}
+          onSaveEvent={(ev) => {
+            const exists = calendarEvents.some((x) => x.id === ev.id);
+            const next = exists
+              ? calendarEvents.map((x) => (x.id === ev.id ? ev : x))
+              : [...calendarEvents, ev];
+            commitStore(animeList, seriesSources, next);
+            showToast(exists ? '已更新日历事件' : '已添加日历事件');
+          }}
+          onDeleteEvent={(evId) => {
+            commitStore(
+              animeList,
+              seriesSources,
+              calendarEvents.filter((x) => x.id !== evId)
+            );
+            showToast('已删除日历事件');
+          }}
+          onJumpAnime={(animeId) => handleLocateAnimeInBoard(animeId, true)}
+          notifEnabled={notifEnabled}
+          onToggleNotif={handleToggleNotif}
+          onToast={showToast}
+        />
+      )}
 
-      <LocalOpenSettingsModal
-        open={localSettingsOpen}
-        onClose={() => setLocalSettingsOpen(false)}
-        localOpenMode={localOpenMode}
-        onChangeMode={(mode) => {
-          setLocalOpenMode(mode);
-          localStorage.setItem(LOCAL_OPEN_KEY, mode);
-        }}
-        openerCfg={openerCfg}
-        onChangeOpenerCfg={(cfg) => {
-          const next: OpenerConfig = { ...cfg };
-          setOpenerCfg(next);
-          localStorage.setItem(OPENER_KEY, JSON.stringify(next));
-        }}
-        onOpenCacheClean={() => setCacheCleanOpen(true)}
-        onToast={showToast}
-      />
+      {localSettingsOpen && (
+        <LocalOpenSettingsModal
+          open={true}
+          onClose={() => setLocalSettingsOpen(false)}
+          localOpenMode={localOpenMode}
+          onChangeMode={(mode) => {
+            setLocalOpenMode(mode);
+            localStorage.setItem(LOCAL_OPEN_KEY, mode);
+          }}
+          openerCfg={openerCfg}
+          onChangeOpenerCfg={(cfg) => {
+            const next: OpenerConfig = { ...cfg };
+            setOpenerCfg(next);
+            localStorage.setItem(OPENER_KEY, JSON.stringify(next));
+          }}
+          onOpenCacheClean={() => setCacheCleanOpen(true)}
+          onToast={showToast}
+        />
+      )}
 
-      <CacheCleanModal
-        open={cacheCleanOpen}
-        onClose={() => setCacheCleanOpen(false)}
-        onFlushBeforeRestart={() =>
-          flushAndPersistStoreToDisk({
-            animeList,
-            seriesSources,
-            calendarEvents,
-            pureMangaList,
-            pureAsmrList,
-          })
-        }
-        onToast={showToast}
-      />
+      {cacheCleanOpen && (
+        <CacheCleanModal
+          open={true}
+          onClose={() => setCacheCleanOpen(false)}
+          onFlushBeforeRestart={() =>
+            flushAndPersistStoreToDisk({
+              animeList,
+              seriesSources,
+              calendarEvents,
+              pureMangaList,
+              pureAsmrList,
+            })
+          }
+          onToast={showToast}
+        />
+      )}
 
-      <WipeConfirmModal
-        open={wipeOpen}
-        onClose={() => setWipeOpen(false)}
-        animeCount={animeList.length}
-        sourceCount={seriesSources.length}
-        eventCount={calendarEvents.length}
-        asmrCount={pureAsmrList.length}
-        onConfirmWipe={async () => {
-          handleCloseAsmrPlayer();
-          await wipeAllDataStorage();
-          setAnimeList([]);
-          setSeriesSources([]);
-          setCalendarEvents([]);
-          setPureMangaList([]);
-          setPureAsmrList([]);
-          setUndoStack([]);
-          setSelectedId('');
-          showToast('已彻底清空全部数据');
-        }}
-      />
+      {wipeOpen && (
+        <WipeConfirmModal
+          open={true}
+          onClose={() => setWipeOpen(false)}
+          animeCount={animeList.length}
+          sourceCount={seriesSources.length}
+          eventCount={calendarEvents.length}
+          asmrCount={pureAsmrList.length}
+          onConfirmWipe={async () => {
+            handleCloseAsmrPlayer();
+            await wipeAllDataStorage();
+            setAnimeList([]);
+            setSeriesSources([]);
+            setCalendarEvents([]);
+            setPureMangaList([]);
+            setPureAsmrList([]);
+            setUndoStack([]);
+            setSelectedId('');
+            showToast('已彻底清空全部数据');
+          }}
+        />
+      )}
 
       {/* Delete Item Confirmation */}
-      <ConfirmDialog
-        open={Boolean(pendingDeleteItem)}
-        title="删除作品确认"
-        message={
-          pendingDeleteItem
-            ? `确定要删除「${pendingDeleteItem.title}」吗？\n删除后可通过右上角或快捷键 Ctrl+Z 撤销。`
-            : ''
-        }
-        confirmLabel="确认删除"
-        danger
-        onConfirm={() => {
-          if (!pendingDeleteItem) return;
-          const nextAnime = animeList.filter((x) => x.id !== pendingDeleteItem.id);
-          commitStore(nextAnime, seriesSources, calendarEvents);
-          if (selectedId === pendingDeleteItem.id) {
-            setSelectedId(nextAnime[0]?.id || '');
-          }
-          showToast(`已删除「${pendingDeleteItem.title}」`);
-          setPendingDeleteItem(null);
-        }}
-        onCancel={() => setPendingDeleteItem(null)}
-      />
+      {pendingDeleteItem && (
+        <ConfirmDialog
+          open={true}
+          title="删除作品确认"
+          message={`确定要删除「${pendingDeleteItem.title}」吗？\n删除后可通过右上角或快捷键 Ctrl+Z 撤销。`}
+          confirmLabel="确认删除"
+          danger
+          onConfirm={() => {
+            const nextAnime = animeList.filter((x) => x.id !== pendingDeleteItem.id);
+            commitStore(nextAnime, seriesSources, calendarEvents);
+            if (selectedId === pendingDeleteItem.id) {
+              setSelectedId(nextAnime[0]?.id || '');
+            }
+            showToast(`已删除「${pendingDeleteItem.title}」`);
+            setPendingDeleteItem(null);
+          }}
+          onCancel={() => setPendingDeleteItem(null)}
+        />
+      )}
 
       {/* Reset Demo Confirmation */}
-      <ConfirmDialog
-        open={pendingResetDemo}
-        title="恢复示例书库"
-        message="恢复示例数据将会用预设示例替换当前列表（支持 Ctrl+Z 撤销）。是否继续？"
-        confirmLabel="恢复示例"
-        onConfirm={() => {
-          const demoAnime = getDefaultAnimeList();
-          const demoSources = getDefaultSeriesSources();
-          const demoEvents = getDefaultCalendarEvents();
-          const demoPureManga = getDefaultPureMangaList();
-          const demoPureAsmr = getDefaultPureAsmrList();
-          commitStore(demoAnime, demoSources, demoEvents, true, demoPureManga, demoPureAsmr);
-          setSelectedId(demoAnime[0]?.id || '');
-          setPendingResetDemo(false);
-          showToast('已恢复默认示例数据');
-        }}
-        onCancel={() => setPendingResetDemo(false)}
-      />
+      {pendingResetDemo && (
+        <ConfirmDialog
+          open={true}
+          title="恢复示例书库"
+          message="恢复示例数据将会用预设示例替换当前列表（支持 Ctrl+Z 撤销）。是否继续？"
+          confirmLabel="恢复示例"
+          onConfirm={() => {
+            const demoAnime = getDefaultAnimeList();
+            const demoSources = getDefaultSeriesSources();
+            const demoEvents = getDefaultCalendarEvents();
+            const demoPureManga = getDefaultPureMangaList();
+            const demoPureAsmr = getDefaultPureAsmrList();
+            commitStore(demoAnime, demoSources, demoEvents, true, demoPureManga, demoPureAsmr);
+            setSelectedId(demoAnime[0]?.id || '');
+            setPendingResetDemo(false);
+            showToast('已恢复默认示例数据');
+          }}
+          onCancel={() => setPendingResetDemo(false)}
+        />
+      )}
 
       {/* Import Merge vs Overwrite Choice Dialog */}
       {importCandidate && (

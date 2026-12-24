@@ -96,7 +96,7 @@ function parseYMFromStr(dateStr?: string): { year: number; month: number } | nul
   return { year: y, month: m - 1 };
 }
 
-export const InspectorPanel: React.FC<InspectorPanelProps> = ({
+export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
   item,
   seriesSources,
   activeTab,
@@ -1530,4 +1530,4 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       </div>
     </aside>
   );
-};
+});

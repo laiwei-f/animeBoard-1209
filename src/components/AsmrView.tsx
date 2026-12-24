@@ -496,7 +496,7 @@ const AsmrWorkCard: React.FC<AsmrWorkCardProps> = ({
 
         {/* Top-left Status Badge */}
         <span
-          className={`absolute top-2.5 left-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-medium shadow-xs backdrop-blur-xs ${st.badge}`}
+          className={`absolute top-2.5 left-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-medium shadow-xs ${st.badge}`}
         >
           <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
           {item.status}
@@ -509,10 +509,10 @@ const AsmrWorkCard: React.FC<AsmrWorkCardProps> = ({
             e.stopPropagation();
             onToggleFavorite(item);
           }}
-          className={`absolute top-2.5 right-2.5 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-xs transition-colors ${
+          className={`absolute top-2.5 right-2.5 w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
             isFavorited
               ? 'bg-amber-400 text-white shadow-xs'
-              : 'bg-black/40 text-white/90 hover:bg-black/65'
+              : 'bg-black/50 text-white/95 hover:bg-black/75'
           }`}
           title={isFavorited ? '取消收藏' : '加入收藏'}
         >
@@ -522,12 +522,12 @@ const AsmrWorkCard: React.FC<AsmrWorkCardProps> = ({
         {/* Bottom-left RJ / Local indicator */}
         <div className="pointer-events-none absolute bottom-2 left-2.5 flex items-center gap-1">
           {item.rjCode && (
-            <span className="px-1.5 py-0.5 rounded bg-black/65 backdrop-blur-xs font-mono-num text-[10px] font-medium text-white">
+            <span className="px-1.5 py-0.5 rounded bg-black/75 font-mono-num text-[10px] font-medium text-white">
               {item.rjCode}
             </span>
           )}
           {downloadedAudioCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded bg-emerald-600/85 backdrop-blur-xs text-[10px] font-medium text-white">
+            <span className="px-1.5 py-0.5 rounded bg-emerald-600/95 text-[10px] font-medium text-white">
               已本地 {downloadedAudioCount}/{audioTracks.length}
             </span>
           )}
@@ -747,7 +747,9 @@ const AsmrWorkCard: React.FC<AsmrWorkCardProps> = ({
   );
 };
 
-export const AsmrView: React.FC<AsmrViewProps> = ({
+const ASMR_PAGE_SIZE = 60;
+
+export const AsmrView: React.FC<AsmrViewProps> = React.memo(({
   items,
   globalSearchQuery = '',
   localOpenMode,
@@ -810,6 +812,11 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
   const tagMenuRef = useRef<HTMLDivElement | null>(null);
   const [localSearch, setLocalSearch] = useState('');
   const [sortMode, setSortMode] = useState<'updatedDesc' | 'createdDesc' | 'titleAsc'>('updatedDesc');
+  const [shownLimit, setShownLimit] = useState(ASMR_PAGE_SIZE);
+
+  useEffect(() => {
+    setShownLimit(ASMR_PAGE_SIZE);
+  }, [statusFilter, circleFilters, vaFilters, vaMatchMode, tagFilters, tagMatchMode, localSearch, globalSearchQuery, sortMode]);
   const [cardHeight, setCardHeight] = useState<number>(loadSavedAsmrCardHeight);
   const [heightMenuOpen, setHeightMenuOpen] = useState(false);
   const heightMenuRef = useRef<HTMLDivElement | null>(null);
@@ -3324,55 +3331,75 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
           )}
         </div>
       ) : (
-        <div className="flex flex-wrap gap-4 items-stretch">
-          {displayedItems.map((item) => (
-            <AsmrWorkCard
-              key={item.id}
-              item={item}
-              safeCardHeight={safeCardHeight}
-              isCompactCard={isCompactCard}
-              isVeryCompactCard={isVeryCompactCard}
-              liveRatio={coverRatios[item.id]}
-              cacheVersion={coverVersions[item.localCoverId || item.id] || 0}
-              isWorkCurrent={activeWorkId === item.id}
-              isWorkPlaying={activeWorkId === item.id && isPlaying}
-              isBatchingThis={batchProgress?.workId === item.id}
-              vaFilters={vaFilters}
-              tagFilters={tagFilters}
-              circleFilters={circleFilters}
-              localOpenMode={localOpenMode}
-              openerCfg={openerCfg}
-              onAspectRatio={recordCoverRatio}
-              onOpenDetail={(id) => setDetailWorkId(id)}
-              onToggleFavorite={(it) => {
-                const nextFav = !isAsmrFavorited(it);
-                onUpdateItem({
-                  ...it,
-                  favorite: nextFav,
-                  status: !nextFav && it.status === '收藏' ? '想听' : it.status,
-                  updatedAt: Date.now(),
-                });
-              }}
-              onPlayOrToggle={(it, firstAudioTrack) => {
-                if (firstAudioTrack) {
-                  if (activeWorkId === it.id) onTogglePlay();
-                  else onPlayTrack(it, firstAudioTrack);
-                } else {
-                  setDetailWorkId(it.id);
-                }
-              }}
-              onToggleVaFilter={toggleVaFilter}
-              onToggleTagFilter={toggleTagFilter}
-              onToggleCircleFilter={toggleCircleFilter}
-              onEdit={(it) => setEditingItem({ ...it })}
-              onRequestDelete={(it) => {
-                setPendingDelete(it);
-                setDeleteLocalWithItem(false);
-              }}
-              onToast={onToast}
-            />
-          ))}
-        </div>
+        <>
+          <div className="flex flex-wrap gap-4 items-stretch">
+            {displayedItems.slice(0, shownLimit).map((item) => (
+              <AsmrWorkCard
+                key={item.id}
+                item={item}
+                safeCardHeight={safeCardHeight}
+                isCompactCard={isCompactCard}
+                isVeryCompactCard={isVeryCompactCard}
+                liveRatio={coverRatios[item.id]}
+                cacheVersion={coverVersions[item.localCoverId || item.id] || 0}
+                isWorkCurrent={activeWorkId === item.id}
+                isWorkPlaying={activeWorkId === item.id && isPlaying}
+                isBatchingThis={batchProgress?.workId === item.id}
+                vaFilters={vaFilters}
+                tagFilters={tagFilters}
+                circleFilters={circleFilters}
+                localOpenMode={localOpenMode}
+                openerCfg={openerCfg}
+                onAspectRatio={recordCoverRatio}
+                onOpenDetail={(id) => setDetailWorkId(id)}
+                onToggleFavorite={(it) => {
+                  const nextFav = !isAsmrFavorited(it);
+                  onUpdateItem({
+                    ...it,
+                    favorite: nextFav,
+                    status: !nextFav && it.status === '收藏' ? '想听' : it.status,
+                    updatedAt: Date.now(),
+                  });
+                }}
+                onPlayOrToggle={(it, firstAudioTrack) => {
+                  if (firstAudioTrack) {
+                    if (activeWorkId === it.id) onTogglePlay();
+                    else onPlayTrack(it, firstAudioTrack);
+                  } else {
+                    setDetailWorkId(it.id);
+                  }
+                }}
+                onToggleVaFilter={toggleVaFilter}
+                onToggleTagFilter={toggleTagFilter}
+                onToggleCircleFilter={toggleCircleFilter}
+                onEdit={(it) => setEditingItem({ ...it })}
+                onRequestDelete={(it) => {
+                  setPendingDelete(it);
+                  setDeleteLocalWithItem(false);
+                }}
+                onToast={onToast}
+              />
+            ))}
+          </div>
+          {displayedItems.length > shownLimit && (
+            <div className="flex items-center justify-center gap-3 pt-4 pb-2">
+              <button
+                type="button"
+                onClick={() => setShownLimit((n) => n + ASMR_PAGE_SIZE)}
+                className="px-4 py-2 text-xs font-medium bg-white border border-zinc-200 rounded-lg text-zinc-700 hover:bg-zinc-50 hover:border-zinc-300 shadow-xs transition-colors"
+              >
+                加载更多（剩余 {displayedItems.length - shownLimit} 部）
+              </button>
+              <button
+                type="button"
+                onClick={() => setShownLimit(displayedItems.length)}
+                className="px-3 py-2 text-xs text-zinc-500 hover:text-zinc-900 transition-colors"
+              >
+                显示全部
+              </button>
+            </div>
+          )}
+        </>
       )}
 
       {/* ==================================================================== */}
@@ -5424,7 +5451,7 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
                           />
 
                           {work.hasSubtitle && (
-                            <span className="absolute top-2 left-2 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-600/90 backdrop-blur-xs text-[10px] font-medium text-white">
+                            <span className="absolute top-2 left-2 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-600/95 text-[10px] font-medium text-white">
                               <Subtitles className="w-2.5 h-2.5" />
                               <span>字幕</span>
                             </span>
@@ -5439,14 +5466,14 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
 
                           <div className="absolute bottom-1.5 left-2 right-2 flex items-center justify-between gap-1 pointer-events-none">
                             {work.rjCode ? (
-                              <span className="px-1.5 py-0.5 rounded bg-black/65 backdrop-blur-xs font-mono-num text-[10px] font-medium text-white">
+                              <span className="px-1.5 py-0.5 rounded bg-black/75 font-mono-num text-[10px] font-medium text-white">
                                 {work.rjCode}
                               </span>
                             ) : (
                               <span />
                             )}
                             {typeof work.durationSec === 'number' && work.durationSec > 0 && (
-                              <span className="px-1.5 py-0.5 rounded bg-black/65 backdrop-blur-xs font-mono-num text-[10px] text-white">
+                              <span className="px-1.5 py-0.5 rounded bg-black/75 font-mono-num text-[10px] text-white">
                                 {formatDurationSec(work.durationSec)}
                               </span>
                             )}
@@ -5732,4 +5759,4 @@ export const AsmrView: React.FC<AsmrViewProps> = ({
       )}
     </div>
   );
-};
+});

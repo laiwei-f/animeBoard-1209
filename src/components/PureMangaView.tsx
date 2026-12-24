@@ -647,7 +647,7 @@ const PureMangaCard: React.FC<PureMangaCardProps> = ({
 
         {/* Top-left Status Badge */}
         <span
-          className={`absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-medium shadow-xs backdrop-blur-xs ${st.badge}`}
+          className={`absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-medium shadow-xs ${st.badge}`}
         >
           <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
           {item.status}
@@ -660,10 +660,10 @@ const PureMangaCard: React.FC<PureMangaCardProps> = ({
             e.stopPropagation();
             onToggleFavorite(item);
           }}
-          className={`absolute top-2 right-2 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-xs transition-colors ${
+          className={`absolute top-2 right-2 w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
             item.favorite
               ? 'bg-amber-400 text-white shadow-xs'
-              : 'bg-black/40 text-white/90 hover:bg-black/65'
+              : 'bg-black/50 text-white/95 hover:bg-black/75'
           }`}
           title={item.favorite ? '取消收藏' : '加入收藏'}
         >
@@ -673,13 +673,13 @@ const PureMangaCard: React.FC<PureMangaCardProps> = ({
         {/* Bottom-left Site + Local Cache indicator */}
         <div className="pointer-events-none absolute bottom-2 left-2 flex items-center gap-1 max-w-[70%]">
           {item.siteName && (
-            <span className="truncate px-2 py-0.5 rounded-md bg-black/50 backdrop-blur-xs text-[10px] font-medium text-white">
+            <span className="truncate px-2 py-0.5 rounded-md bg-black/65 text-[10px] font-medium text-white">
               {item.siteName}
             </span>
           )}
           {isCachedLocally && (
             <span
-              className="px-1.5 py-0.5 rounded-md bg-emerald-600/80 backdrop-blur-xs text-[9px] font-medium text-white shrink-0"
+              className="px-1.5 py-0.5 rounded-md bg-emerald-600/90 text-[9px] font-medium text-white shrink-0"
               title="预览图已独立保存至本地"
             >
               本地封面
@@ -688,7 +688,7 @@ const PureMangaCard: React.FC<PureMangaCardProps> = ({
         </div>
 
         {/* Bottom-right Open Link Badge */}
-        <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/60 backdrop-blur-xs text-white text-[10px] font-medium opacity-0 group-hover:opacity-100 transition-opacity">
+        <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/70 text-white text-[10px] font-medium opacity-0 group-hover:opacity-100 transition-opacity">
           <ExternalLink className="w-3 h-3" />
           打开网页
         </span>
@@ -895,7 +895,9 @@ const PureMangaCard: React.FC<PureMangaCardProps> = ({
   );
 };
 
-export const PureMangaView: React.FC<PureMangaViewProps> = ({
+const MANGA_PAGE_SIZE = 60;
+
+export const PureMangaView: React.FC<PureMangaViewProps> = React.memo(({
   items,
   globalSearchQuery = '',
   localOpenMode,
@@ -940,6 +942,11 @@ export const PureMangaView: React.FC<PureMangaViewProps> = ({
   const tagMenuRef = useRef<HTMLDivElement | null>(null);
   const [localSearch, setLocalSearch] = useState('');
   const [sortMode, setSortMode] = useState<'createdDesc' | 'updatedDesc' | 'titleAsc'>('createdDesc');
+  const [shownLimit, setShownLimit] = useState(MANGA_PAGE_SIZE);
+
+  useEffect(() => {
+    setShownLimit(MANGA_PAGE_SIZE);
+  }, [statusFilter, authorFilters, tagFilters, tagMatchMode, localSearch, globalSearchQuery, sortMode]);
 
   const [cardHeight, setCardHeight] = useState<number>(loadSavedCardHeight);
   const [heightMenuOpen, setHeightMenuOpen] = useState(false);
@@ -3032,49 +3039,69 @@ export const PureMangaView: React.FC<PureMangaViewProps> = ({
           )}
         </div>
       ) : (
-        <div className="flex flex-wrap gap-4 items-stretch">
-          {filteredItems.map((item) => {
-            const coverId = item.localCoverId || item.id;
-            return (
-              <PureMangaCard
-                key={item.id}
-                item={item}
-                safeCardHeight={safeCardHeight}
-                isCompactCard={isCompactCard}
-                liveRatio={coverRatios[item.id]}
-                cacheVersion={coverVersions[coverId] || 0}
-                isCachedLocally={cachedCoverIds.has(coverId)}
-                isRefreshingCover={refreshingIds.has(item.id)}
-                isLinksMenuOpen={openLinksCardId === item.id}
-                selectedTags={tagFilters}
-                selectedAuthors={authorFilters}
-                onToggleLinksMenu={(id) => setOpenLinksCardId((cur) => (cur === id ? null : id))}
-                onAspectRatio={recordCoverRatio}
-                onOpenLink={handleOpenLink}
-                onToggleFavorite={(it) =>
-                  onUpdateItem({ ...it, favorite: !it.favorite, updatedAt: Date.now() })
-                }
-                onBumpProgress={handleBumpProgress}
-                onFilterByTag={toggleFilterTag}
-                onFilterByAuthor={toggleFilterAuthor}
-                onRefreshCover={(it) => void handleRefreshItemCover(it)}
-                onOpenQuickAddLink={(it) => {
-                  setQuickLinkTarget(it);
-                  setQuickLinkLabel('');
-                  setQuickLinkUrl('');
-                }}
-                onOpenEdit={(it) => {
-                  setEditRatio(coverRatios[it.id] || it.coverAspectRatio || 0.75);
-                  setEditingItem({
-                    ...it,
-                    links: sanitizeExtraLinks(it.links),
-                  });
-                }}
-                onRequestDelete={(it) => setPendingDelete(it)}
-              />
-            );
-          })}
-        </div>
+        <>
+          <div className="flex flex-wrap gap-4 items-stretch">
+            {filteredItems.slice(0, shownLimit).map((item) => {
+              const coverId = item.localCoverId || item.id;
+              return (
+                <PureMangaCard
+                  key={item.id}
+                  item={item}
+                  safeCardHeight={safeCardHeight}
+                  isCompactCard={isCompactCard}
+                  liveRatio={coverRatios[item.id]}
+                  cacheVersion={coverVersions[coverId] || 0}
+                  isCachedLocally={cachedCoverIds.has(coverId)}
+                  isRefreshingCover={refreshingIds.has(item.id)}
+                  isLinksMenuOpen={openLinksCardId === item.id}
+                  selectedTags={tagFilters}
+                  selectedAuthors={authorFilters}
+                  onToggleLinksMenu={(id) => setOpenLinksCardId((cur) => (cur === id ? null : id))}
+                  onAspectRatio={recordCoverRatio}
+                  onOpenLink={handleOpenLink}
+                  onToggleFavorite={(it) =>
+                    onUpdateItem({ ...it, favorite: !it.favorite, updatedAt: Date.now() })
+                  }
+                  onBumpProgress={handleBumpProgress}
+                  onFilterByTag={toggleFilterTag}
+                  onFilterByAuthor={toggleFilterAuthor}
+                  onRefreshCover={(it) => void handleRefreshItemCover(it)}
+                  onOpenQuickAddLink={(it) => {
+                    setQuickLinkTarget(it);
+                    setQuickLinkLabel('');
+                    setQuickLinkUrl('');
+                  }}
+                  onOpenEdit={(it) => {
+                    setEditRatio(coverRatios[it.id] || it.coverAspectRatio || 0.75);
+                    setEditingItem({
+                      ...it,
+                      links: sanitizeExtraLinks(it.links),
+                    });
+                  }}
+                  onRequestDelete={(it) => setPendingDelete(it)}
+                />
+              );
+            })}
+          </div>
+          {filteredItems.length > shownLimit && (
+            <div className="flex items-center justify-center gap-3 pt-4 pb-2">
+              <button
+                type="button"
+                onClick={() => setShownLimit((n) => n + MANGA_PAGE_SIZE)}
+                className="px-4 py-2 text-xs font-medium bg-white border border-zinc-200 rounded-lg text-zinc-700 hover:bg-zinc-50 hover:border-zinc-300 shadow-xs transition-colors"
+              >
+                加载更多（剩余 {filteredItems.length - shownLimit} 部）
+              </button>
+              <button
+                type="button"
+                onClick={() => setShownLimit(filteredItems.length)}
+                className="px-3 py-2 text-xs text-zinc-500 hover:text-zinc-900 transition-colors"
+              >
+                显示全部
+              </button>
+            </div>
+          )}
+        </>
       )}
 
       {/* Quick-Add Extra Browsing URL Modal */}
@@ -4113,7 +4140,7 @@ export const PureMangaView: React.FC<PureMangaViewProps> = ({
                           />
 
                           {(work.statusLabel || work.totalCount) && (
-                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-black/65 backdrop-blur-xs text-[10px] font-medium text-white">
+                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-black/75 text-[10px] font-medium text-white">
                               {work.statusLabel || ''}
                               {work.statusLabel && work.totalCount ? ' · ' : ''}
                               {work.totalCount ? `${work.totalCount}${work.unit || '话'}` : ''}
@@ -4479,4 +4506,4 @@ export const PureMangaView: React.FC<PureMangaViewProps> = ({
       )}
     </div>
   );
-};
+});

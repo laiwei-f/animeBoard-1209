@@ -82,7 +82,7 @@ interface SidebarProps {
   onToast: (msg: string) => void;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar: React.FC<SidebarProps> = React.memo(({
   stats,
   activeViewMode,
   currentFilter,
@@ -740,4 +740,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
     </aside>
   );
-};
+});
