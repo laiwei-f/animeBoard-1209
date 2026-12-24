@@ -373,14 +373,8 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
           </div>
         </div>
 
-        {/* Body with lightweight radial ambient tint (no heavy blur-3xl DOM layers) */}
-        <div
-          className="relative flex-1 min-h-0 overflow-hidden bg-gradient-to-br from-indigo-100/40 via-stone-50 to-amber-100/35"
-          style={{
-            backgroundImage:
-              'radial-gradient(circle at 8% 8%, rgba(199,210,254,0.42), transparent 38%), radial-gradient(circle at 92% 38%, rgba(254,205,211,0.34), transparent 40%), radial-gradient(circle at 42% 94%, rgba(153,246,228,0.32), transparent 40%)',
-          }}
-        >
+        {/* Body (ambient glow removed, frosted glass preserved) */}
+        <div className="relative flex-1 min-h-0 overflow-hidden bg-stone-50/90">
           <div className="relative h-full overflow-y-auto p-6 space-y-5">
           {parentGroups.length === 0 ? (
             <div className="text-center py-16 text-xs text-zinc-400 space-y-2">

@@ -615,12 +615,6 @@ export const BookshelfView: React.FC<BookshelfViewProps> = React.memo(({
         }}
         className="relative bg-gradient-to-b from-[#fffdf9] via-[#f7f4ec] to-[#ece6d8] border border-amber-200/60 rounded-2xl overflow-hidden select-none min-h-[385px] sm:min-h-[430px] flex flex-col justify-between shadow-inner"
       >
-        {/* Warm Studio Gallery Radial Glow & Ambient Corner Accents */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_42%,rgba(255,255,255,0.95),rgba(254,243,199,0.22)_45%,transparent_72%)]"
-        />
-
         {/* Curved Wooden & Brass Shelf Arc Backdrop */}
         <svg
           viewBox="0 0 1200 220"
