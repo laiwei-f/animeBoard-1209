@@ -266,7 +266,7 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
                 />
               </div>
 
-              {/* Extra Episode Progress Panel (Always-visible Option 5: crisp aligned rows, no summary row, no scrollbar, no 囤N) */}
+              {/* Extra Episode Progress Panel (subtle hairline frame matched to the outer card) */}
               {extraTracks.length > 0 && (() => {
                 const renderTrackRow = (tr: (typeof extraTracks)[number]) => {
                   const trPct = tr.total > 0 ? Math.min(100, Math.round((tr.watched / tr.total) * 100)) : 0;
@@ -274,20 +274,20 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
                   const tType = tr.extraType || tr.key;
                   const color =
                     tType === 'SP'
-                      ? { text: 'text-violet-700', bar: 'bg-violet-600', aired: 'bg-violet-200' }
+                      ? { text: 'text-violet-700/85', bar: 'bg-violet-600', aired: 'bg-violet-200/75' }
                       : tType === '特别篇'
-                      ? { text: 'text-sky-700', bar: 'bg-sky-600', aired: 'bg-sky-200' }
-                      : { text: 'text-teal-700', bar: 'bg-teal-600', aired: 'bg-teal-200' };
+                      ? { text: 'text-sky-700/85', bar: 'bg-sky-600', aired: 'bg-sky-200/75' }
+                      : { text: 'text-teal-700/85', bar: 'bg-teal-600', aired: 'bg-teal-200/75' };
                   const isUnaired = tr.aired === 0;
                   return (
                     <div key={tr.key} className="flex items-center gap-2 text-[10.5px] leading-tight">
                       <span
-                        className={`w-[58px] shrink-0 truncate font-medium ${isUnaired ? 'text-zinc-400' : color.text}`}
+                        className={`w-[68px] shrink-0 truncate font-medium ${isUnaired ? 'text-zinc-400' : color.text}`}
                         title={tr.label}
                       >
                         {tr.label}
                       </span>
-                      <div className="flex-1 h-1 bg-zinc-200/70 rounded-full overflow-hidden relative min-w-[32px]">
+                      <div className="flex-1 h-1 bg-zinc-100 rounded-full overflow-hidden relative min-w-[28px]">
                         <div
                           className={`absolute inset-y-0 left-0 ${color.aired} transition-all duration-200`}
                           style={{ width: `${trAiredPct}%` }}
@@ -299,7 +299,7 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
                       </div>
                       <span
                         className={`w-[34px] shrink-0 text-right font-mono-num tabular-nums ${
-                          isUnaired ? 'text-zinc-400' : 'text-zinc-600'
+                          isUnaired ? 'text-zinc-400' : 'text-zinc-500'
                         }`}
                       >
                         {tr.watched}/{tr.total}
@@ -309,7 +309,13 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
                 };
 
                 return (
-                  <div className="mt-2 rounded-lg border border-zinc-200/80 bg-zinc-50/75 px-2.5 py-2 space-y-1">
+                  <div
+                    className={`mt-2.5 rounded-lg border px-2.5 py-2 space-y-1 transition-colors ${
+                      isSelected
+                        ? 'border-zinc-300/90 bg-white'
+                        : 'border-zinc-200/75 bg-white'
+                    }`}
+                  >
                     {extraTracks.map(renderTrackRow)}
                   </div>
                 );
@@ -318,9 +324,19 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
 
             {/* Middle Area: Only Story Timeline Description (truncated with ellipsis, no scrollbar) */}
             <div
-              className={`border-y border-zinc-100 flex-1 min-h-0 flex overflow-hidden ${
+              className={`border-b border-zinc-100 flex-1 min-h-0 flex overflow-hidden ${
+                extraTracks.length > 0 ? '' : 'border-t'
+              } ${
                 verticalShowcase ? 'items-start justify-end' : 'items-center'
-              } ${isCompact ? 'my-2.5 py-2' : 'my-3.5 py-3'}`}
+              } ${
+                extraTracks.length > 0
+                  ? isCompact
+                    ? 'mt-1.5 mb-2.5 py-2'
+                    : 'mt-2 mb-3.5 py-2.5'
+                  : isCompact
+                  ? 'my-2.5 py-2'
+                  : 'my-3.5 py-3'
+              }`}
             >
               {item.storyTimelineDesc ? (
                 <p
