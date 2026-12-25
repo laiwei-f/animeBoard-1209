@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   BookMarked,
   BookOpen,
   Calendar,
@@ -1702,7 +1704,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                     ];
                     return (
                     <div key={i} className="bg-white p-2.5 rounded-lg border border-teal-200/70 space-y-2">
-                      <div className="grid grid-cols-2 sm:grid-cols-[76px_96px_1fr_168px_98px_28px] gap-2 items-center">
+                      <div className="grid grid-cols-2 sm:grid-cols-[76px_96px_1fr_168px_98px_auto] gap-2 items-center">
                         <select
                           value={ex.type}
                           onChange={(e) =>
@@ -1802,14 +1804,51 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                             title="总集数"
                           />
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setExtraEpisodes((p) => p.filter((_, idx) => idx !== i))}
-                          className="justify-self-end p-1 text-zinc-400 hover:text-red-600"
-                          title="删除此特典"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="justify-self-end inline-flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={i === 0}
+                            onClick={() =>
+                              setExtraEpisodes((p) => {
+                                if (i <= 0) return p;
+                                const next = [...p];
+                                [next[i - 1], next[i]] = [next[i], next[i - 1]];
+                                return next;
+                              })
+                            }
+                            className="p-1 rounded text-zinc-400 hover:text-teal-700 hover:bg-teal-50 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-zinc-400 disabled:cursor-not-allowed transition-colors"
+                            title="上移"
+                            aria-label="上移此特典"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={i === extraEpisodes.length - 1}
+                            onClick={() =>
+                              setExtraEpisodes((p) => {
+                                if (i >= p.length - 1) return p;
+                                const next = [...p];
+                                [next[i], next[i + 1]] = [next[i + 1], next[i]];
+                                return next;
+                              })
+                            }
+                            className="p-1 rounded text-zinc-400 hover:text-teal-700 hover:bg-teal-50 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-zinc-400 disabled:cursor-not-allowed transition-colors"
+                            title="下移"
+                            aria-label="下移此特典"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setExtraEpisodes((p) => p.filter((_, idx) => idx !== i))}
+                            className="p-1 rounded text-zinc-400 hover:text-red-600 hover:bg-red-50 transition-colors"
+                            title="删除此特典"
+                            aria-label="删除此特典"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
 
                       <div className="space-y-1.5">
