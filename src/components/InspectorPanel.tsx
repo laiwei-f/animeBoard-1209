@@ -67,7 +67,7 @@ interface InspectorPanelProps {
     subIdx: number,
     updater: (prev: ExtraEpisodeDetail) => ExtraEpisodeDetail
   ) => void;
-  onJumpSource: (sourceId: string, sourceTitle: string, animeId?: string) => void;
+  onJumpSource: (sourceId: string, sourceTitle: string, animeId?: string, focusExtraIdx?: number) => void;
   onLocateInBoard?: (id: string) => void;
   selectedVoiceActors?: string[];
   onFilterByVoiceActor?: (va: string) => void;
@@ -1351,7 +1351,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                                   {exSrcObj && (
                                     <button
                                       type="button"
-                                      onClick={() => onJumpSource(exSrcObj.id, exSrcObj.title, item.id)}
+                                      onClick={() => onJumpSource(exSrcObj.id, exSrcObj.title, item.id, ex.idx)}
                                       className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium text-teal-800 bg-white border border-teal-200 rounded hover:bg-teal-700 hover:text-white shrink-0 transition-colors"
                                     >
                                       定位原作 <ArrowUpRight className="w-2.5 h-2.5" />

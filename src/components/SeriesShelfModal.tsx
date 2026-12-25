@@ -87,6 +87,7 @@ interface SeriesShelfModalProps {
   animeList: AnimeItem[];
   initialDetailSourceId: string | null;
   initialPreviewAnimeId?: string | null;
+  initialPreviewExtraIdx?: number | null;
   localOpenMode: string;
   openerCfg: OpenerConfig;
   onPlusSourceKind: (srcId: string, kind: VolKind) => void;
@@ -123,6 +124,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
   animeList,
   initialDetailSourceId,
   initialPreviewAnimeId = null,
+  initialPreviewExtraIdx = null,
   localOpenMode,
   openerCfg,
   onPlusSourceKind,
@@ -142,6 +144,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
   const [detailSourceId, setDetailSourceId] = useState<string | null>(null);
   const [noteInputs, setNoteInputs] = useState<Record<string, string>>({});
   const [previewAnimeId, setPreviewAnimeId] = useState<string | null>(null);
+  const [previewExtraIdx, setPreviewExtraIdx] = useState<number | null>(null);
 
   useEffect(() => {
     try {
@@ -155,8 +158,9 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
     if (open) {
       setDetailSourceId(initialDetailSourceId);
       setPreviewAnimeId(initialPreviewAnimeId || null);
+      setPreviewExtraIdx(typeof initialPreviewExtraIdx === 'number' ? initialPreviewExtraIdx : null);
     }
-  }, [open, initialDetailSourceId, initialPreviewAnimeId]);
+  }, [open, initialDetailSourceId, initialPreviewAnimeId, initialPreviewExtraIdx]);
 
   useEffect(() => {
     if (!open || !detailSourceId || !previewAnimeId) return;
@@ -167,7 +171,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
       }
     }, 80);
     return () => window.clearTimeout(t);
-  }, [open, detailSourceId, previewAnimeId]);
+  }, [open, detailSourceId, previewAnimeId, previewExtraIdx]);
 
   const filteredSources = useMemo(() => {
     const kw = search.trim().toLowerCase();
@@ -240,36 +244,80 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
     : [];
 
   const previewAnime = previewAnimeId ? animeList.find((a) => a.id === previewAnimeId) || null : null;
-  const previewMatchedAdaptations =
-    detailSource && previewAnime
-      ? [
-          ...(previewAnime.adaptations || []).filter((ad) => ad.sourceId === detailSource.id),
-          ...(previewAnime.extraEpisodes || [])
-            .filter(
-              (ex) =>
-                ex.adaptSourceId === detailSource.id &&
-                (Boolean(ex.adaptRange?.trim()) || (Array.isArray(ex.adaptedVolumes) && ex.adaptedVolumes.length > 0))
-            )
-            .map((ex) => ({
-              sourceId: detailSource.id,
-              sourceType: detailSource.type,
-              sourceTitle: detailSource.title,
-              unit: detailSource.unit,
-              rangeText: ex.adaptRange ? `${ex.epNo}: ${ex.adaptRange}` : '',
-              isDiscontinuous: false,
-              note: '',
-              adaptedVolumes: ex.adaptedVolumes || [],
-            })),
-        ]
-      : [];
-  const adaptedVolIdxSet =
-    detailSource && previewAnime
-      ? resolveAdaptedVolIndices(detailSource, previewMatchedAdaptations)
-      : new Set<number>();
-  const previewRangeText = previewMatchedAdaptations
-    .map((ad) => ad.rangeText)
-    .filter(Boolean)
-    .join('、');
+  const focusedExtraEntry = (() => {
+    if (!detailSource || !previewAnime || typeof previewExtraIdx !== 'number') return null;
+    const raw = (previewAnime.extraEpisodes || [])[previewExtraIdx];
+    if (!raw || raw.adaptSourceId !== detailSource.id) return null;
+    const epNo = (raw.epNo || `${(raw.type || 'OVA').trim().toUpperCase()} ${previewExtraIdx + 1}`).trim();
+    return { idx: previewExtraIdx, raw, epNo };
+  })();
+
+  const mainAdaptedVolIdxSet = new Set<number>();
+  const extraVolLabelsMap = new Map<number, string[]>();
+  const displayRangeParts: string[] = [];
+
+  if (detailSource && previewAnime) {
+    if (focusedExtraEntry) {
+      const ex = focusedExtraEntry.raw;
+      const rawRange = (ex.adaptRange || '').trim();
+      const vols = resolveAdaptedVolIndices(detailSource, [
+        {
+          sourceId: detailSource.id,
+          sourceType: detailSource.type,
+          sourceTitle: detailSource.title,
+          unit: detailSource.unit,
+          rangeText: rawRange,
+          isDiscontinuous: false,
+          note: '',
+          adaptedVolumes: Array.isArray(ex.adaptedVolumes) ? ex.adaptedVolumes : [],
+        },
+      ]);
+      vols.forEach((vIdx) => {
+        extraVolLabelsMap.set(vIdx, [focusedExtraEntry.epNo]);
+      });
+      if (rawRange) {
+        displayRangeParts.push(`${focusedExtraEntry.epNo}: ${rawRange}`);
+      }
+    } else {
+      const mainMatched = (previewAnime.adaptations || []).filter((ad) => ad.sourceId === detailSource.id);
+      if (mainMatched.length > 0) {
+        resolveAdaptedVolIndices(detailSource, mainMatched).forEach((vIdx) => mainAdaptedVolIdxSet.add(vIdx));
+        mainMatched.forEach((ad) => {
+          if (ad.rangeText?.trim()) displayRangeParts.push(ad.rangeText.trim());
+        });
+      }
+      (previewAnime.extraEpisodes || []).forEach((ex, exIdx) => {
+        if (ex.adaptSourceId !== detailSource.id) return;
+        const rawRange = (ex.adaptRange || '').trim();
+        const hasVols = Array.isArray(ex.adaptedVolumes) && ex.adaptedVolumes.length > 0;
+        if (!rawRange && !hasVols) return;
+        const epLabel = (ex.epNo || `${(ex.type || 'OVA').trim().toUpperCase()} ${exIdx + 1}`).trim();
+        const exVols = resolveAdaptedVolIndices(detailSource, [
+          {
+            sourceId: detailSource.id,
+            sourceType: detailSource.type,
+            sourceTitle: detailSource.title,
+            unit: detailSource.unit,
+            rangeText: rawRange,
+            isDiscontinuous: false,
+            note: '',
+            adaptedVolumes: hasVols ? ex.adaptedVolumes : [],
+          },
+        ]);
+        exVols.forEach((vIdx) => {
+          const arr = extraVolLabelsMap.get(vIdx) || [];
+          if (!arr.includes(epLabel)) arr.push(epLabel);
+          extraVolLabelsMap.set(vIdx, arr);
+        });
+        if (rawRange) {
+          displayRangeParts.push(`${epLabel}: ${rawRange}`);
+        }
+      });
+    }
+  }
+
+  const adaptedVolIdxSet = new Set<number>([...mainAdaptedVolIdxSet, ...extraVolLabelsMap.keys()]);
+  const previewRangeText = displayRangeParts.join('、');
 
   const resolveCompareData = (key: string) => {
     if (key.startsWith('src:')) {
@@ -872,12 +920,32 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                         <div className="space-y-1.5">
                           {adaptingAnime.map((a) => {
                             const matchedAd = (a.adaptations || []).find((ad) => ad.sourceId === detailSource.id);
+                            const matchedExtraRanges = (a.extraEpisodes || [])
+                              .map((ex, idx) => ({ ex, idx }))
+                              .filter(({ ex }) => ex.adaptSourceId === detailSource.id && Boolean(ex.adaptRange?.trim()))
+                              .map(({ ex, idx }) => {
+                                const epLabel = (ex.epNo || `${(ex.type || 'OVA').trim().toUpperCase()} ${idx + 1}`).trim();
+                                return `${epLabel}: ${ex.adaptRange!.trim()}`;
+                              });
+                            const cardRangeSummary = [
+                              matchedAd?.rangeText?.trim() || '',
+                              ...matchedExtraRanges,
+                            ]
+                              .filter(Boolean)
+                              .join('、');
                             const isSelected = previewAnimeId === a.id;
                             return (
                               <button
                                 key={a.id}
                                 type="button"
-                                onClick={() => setPreviewAnimeId(isSelected ? null : a.id)}
+                                onClick={() => {
+                                  if (isSelected && previewExtraIdx === null) {
+                                    setPreviewAnimeId(null);
+                                  } else {
+                                    setPreviewAnimeId(a.id);
+                                  }
+                                  setPreviewExtraIdx(null);
+                                }}
                                 className={`w-full text-left p-2.5 rounded-lg border transition-all ${
                                   isSelected
                                     ? 'bg-gradient-to-r from-sky-600 to-indigo-600 border-sky-600 text-white shadow-sm'
@@ -896,13 +964,13 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                                     {a.status}
                                   </span>
                                 </div>
-                                {matchedAd?.rangeText && (
+                                {cardRangeSummary && (
                                   <div
                                     className={`text-[11px] font-mono-num mt-1 ${
                                       isSelected ? 'text-sky-100' : 'text-sky-700/85'
                                     }`}
                                   >
-                                    改编：{matchedAd.rangeText}
+                                    改编：{cardRangeSummary}
                                   </div>
                                 )}
                               </button>
@@ -936,6 +1004,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                               onClick={() => {
                                 setDetailSourceId(s.id);
                                 setPreviewAnimeId(null);
+                                setPreviewExtraIdx(null);
                               }}
                               className={`w-full text-left px-2.5 py-2 rounded-lg border text-xs transition-all ${
                                 isCurrent
@@ -965,29 +1034,65 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                   {/* Right Main Area: Distinct Bright Editorial Workspace with Emerald/Mint & Kind Accents */}
                   <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5 bg-gradient-to-br from-white via-stone-50/60 to-emerald-50/35">
                     {previewAnime && (
-                      <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 border border-indigo-400/30 text-white rounded-xl p-4 flex items-center justify-between gap-4 text-xs shadow-lg">
+                      <div
+                        className={`border text-white rounded-xl p-4 flex items-center justify-between gap-4 text-xs shadow-lg ${
+                          focusedExtraEntry
+                            ? 'bg-gradient-to-r from-slate-900 via-teal-950 to-slate-900 border-teal-400/35'
+                            : 'bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 border-indigo-400/30'
+                        }`}
+                      >
                         <div className="space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="px-1.5 py-0.5 rounded bg-sky-500/25 text-sky-200 text-[10px] font-medium">
-                              关联动画预览
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                focusedExtraEntry
+                                  ? 'bg-teal-500/25 text-teal-200'
+                                  : 'bg-sky-500/25 text-sky-200'
+                              }`}
+                            >
+                              {focusedExtraEntry
+                                ? `特典改编定位 · ${focusedExtraEntry.epNo}`
+                                : '关联动画预览'}
                             </span>
-                            <span className="font-semibold text-sm">{previewAnime.title}</span>
+                            <span className="font-semibold text-sm">
+                              {previewAnime.title}
+                              {focusedExtraEntry?.raw.title ? ` · ${focusedExtraEntry.raw.title}` : ''}
+                            </span>
                             {adaptedVolIdxSet.size > 0 && (
-                              <span className="px-2 py-0.5 rounded bg-sky-500 text-white text-[10px] font-semibold font-mono-num">
+                              <span
+                                className={`px-2 py-0.5 rounded text-white text-[10px] font-semibold font-mono-num ${
+                                  focusedExtraEntry ? 'bg-teal-500' : 'bg-sky-500'
+                                }`}
+                              >
                                 已标亮 {adaptedVolIdxSet.size} {detailSource.unit}改编对应卷目
                               </span>
                             )}
                           </div>
-                          <div className="text-indigo-200/85 font-mono-num flex items-center gap-2 flex-wrap">
+                          <div
+                            className={`font-mono-num flex items-center gap-2 flex-wrap ${
+                              focusedExtraEntry ? 'text-teal-200/85' : 'text-indigo-200/85'
+                            }`}
+                          >
                             <span>
                               状态：{previewAnime.status} · 观看进度：{previewAnime.watchedEp}/{previewAnime.totalEp}集
                             </span>
                             {previewRangeText && (
-                              <span className="text-sky-300">· 改编区间：{previewRangeText}</span>
+                              <span className={focusedExtraEntry ? 'text-teal-300' : 'text-sky-300'}>
+                                · 改编区间：{previewRangeText}
+                              </span>
                             )}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                          {focusedExtraEntry && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewExtraIdx(null)}
+                              className="px-2.5 py-1.5 bg-teal-500/20 hover:bg-teal-500/35 text-teal-100 border border-teal-400/30 rounded-lg font-medium transition-colors"
+                            >
+                              显示本部全部改编
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -1000,7 +1105,10 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => setPreviewAnimeId(null)}
+                            onClick={() => {
+                              setPreviewAnimeId(null);
+                              setPreviewExtraIdx(null);
+                            }}
                             className="p-1 text-indigo-300 hover:text-white"
                           >
                             <X className="w-4 h-4" />
@@ -1115,6 +1223,13 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                                     const isAdaptedByPreview = Boolean(
                                       previewAnime && adaptedVolIdxSet.has(v.idx)
                                     );
+                                    const isMainAdapted = Boolean(
+                                      previewAnime && mainAdaptedVolIdxSet.has(v.idx)
+                                    );
+                                    const extraLabels = previewAnime
+                                      ? extraVolLabelsMap.get(v.idx) || []
+                                      : [];
+                                    const isExtraOnlyAdapted = isAdaptedByPreview && !isMainAdapted;
 
                                     return (
                                       <div
@@ -1122,7 +1237,11 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                                         data-adapted-vol={isAdaptedByPreview ? 'true' : undefined}
                                         className={`border rounded-xl p-3.5 space-y-2.5 text-xs transition-all ${
                                           isAdaptedByPreview
-                                            ? v.read
+                                            ? isExtraOnlyAdapted
+                                              ? v.read
+                                                ? 'border-2 border-teal-500 ring-2 ring-teal-300/60 bg-gradient-to-br from-teal-50/90 via-emerald-50/45 to-white shadow-md'
+                                                : 'border-2 border-teal-500 ring-2 ring-teal-300/60 bg-gradient-to-br from-teal-50/95 via-cyan-50/45 to-white shadow-md'
+                                              : v.read
                                               ? 'border-2 border-sky-500 ring-2 ring-sky-300/60 bg-gradient-to-br from-sky-50/90 via-emerald-50/45 to-white shadow-md'
                                               : 'border-2 border-sky-500 ring-2 ring-sky-300/60 bg-gradient-to-br from-sky-50/95 via-indigo-50/45 to-white shadow-md'
                                             : v.read
@@ -1139,7 +1258,9 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                                             <span
                                               className={`inline-block font-mono-num font-semibold text-[11px] px-1.5 py-0.5 rounded border mr-1.5 ${
                                                 isAdaptedByPreview
-                                                  ? 'bg-sky-600 text-white border-sky-600'
+                                                  ? isExtraOnlyAdapted
+                                                    ? 'bg-teal-600 text-white border-teal-600'
+                                                    : 'bg-sky-600 text-white border-sky-600'
                                                   : v.read
                                                   ? 'bg-emerald-100/90 text-emerald-800 border-emerald-200'
                                                   : ks.badge
@@ -1147,10 +1268,16 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                                             >
                                               {lbl}
                                             </span>
-                                            {isAdaptedByPreview && (
+                                            {isMainAdapted && (
                                               <span className="inline-flex items-center gap-1 font-sans font-semibold text-[10px] px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-300 mr-1.5 align-middle">
                                                 <Tv className="w-2.5 h-2.5 text-sky-600" />
                                                 本作改编
+                                              </span>
+                                            )}
+                                            {extraLabels.length > 0 && (
+                                              <span className="inline-flex items-center gap-1 font-sans font-semibold text-[10px] px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 border border-teal-300 mr-1.5 align-middle">
+                                                <Tv className="w-2.5 h-2.5 text-teal-600" />
+                                                {extraLabels.join(' / ')} 改编
                                               </span>
                                             )}
                                             <span className="font-semibold text-zinc-900">

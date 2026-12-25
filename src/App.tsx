@@ -335,6 +335,7 @@ export default function App() {
   const [shelfOpen, setShelfOpen] = useState(false);
   const [shelfInitialDetailId, setShelfInitialDetailId] = useState<string | null>(null);
   const [shelfInitialPreviewAnimeId, setShelfInitialPreviewAnimeId] = useState<string | null>(null);
+  const [shelfInitialExtraIdx, setShelfInitialExtraIdx] = useState<number | null>(null);
   const [sourceEditorState, setSourceEditorState] = useState<{
     open: boolean;
     seriesScope: string | null;
@@ -1286,16 +1287,20 @@ export default function App() {
     commitStore(animeList, copy, calendarEvents);
   };
 
-  const handleJumpSource = useCallback((sourceId: string, sourceTitle: string, animeId?: string) => {
-    const sources = storeSnapshotRef.current.seriesSources;
-    const found =
-      sources.find((s) => s.id === sourceId) ||
-      sources.find((s) => s.title === sourceTitle) ||
-      null;
-    setShelfInitialDetailId(found ? found.id : null);
-    setShelfInitialPreviewAnimeId(animeId || null);
-    setShelfOpen(true);
-  }, []);
+  const handleJumpSource = useCallback(
+    (sourceId: string, sourceTitle: string, animeId?: string, focusExtraIdx?: number) => {
+      const sources = storeSnapshotRef.current.seriesSources;
+      const found =
+        sources.find((s) => s.id === sourceId) ||
+        sources.find((s) => s.title === sourceTitle) ||
+        null;
+      setShelfInitialDetailId(found ? found.id : null);
+      setShelfInitialPreviewAnimeId(animeId || null);
+      setShelfInitialExtraIdx(typeof focusExtraIdx === 'number' ? focusExtraIdx : null);
+      setShelfOpen(true);
+    },
+    []
+  );
 
   // Export & Import Backup (pure JSON + optional full ZIP archive with local cover images)
   const buildBackupPayload = async () => {
@@ -3399,11 +3404,13 @@ export default function App() {
             setShelfOpen(false);
             setShelfInitialDetailId(null);
             setShelfInitialPreviewAnimeId(null);
+            setShelfInitialExtraIdx(null);
           }}
           seriesSources={seriesSources}
           animeList={animeList}
           initialDetailSourceId={shelfInitialDetailId}
           initialPreviewAnimeId={shelfInitialPreviewAnimeId}
+          initialPreviewExtraIdx={shelfInitialExtraIdx}
           localOpenMode={localOpenMode}
           openerCfg={openerCfg}
           onPlusSourceKind={handlePlusSourceKind}

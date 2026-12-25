@@ -512,7 +512,7 @@ export function resolveAdaptedVolIndices(
     if (!text) return;
 
     // Fallback: parse rangeText such as "第1~6卷", "第1, 3~4卷", "外传1~2", "SP 1"
-    const segments = text.split(/[,，、;；]+/).map((s) => s.trim()).filter(Boolean);
+    const segments = text.split(/[,，、;；/／]+/).map((s) => s.trim()).filter(Boolean);
     let lastKind: VolKind = '正卷';
 
     segments.forEach((seg) => {
