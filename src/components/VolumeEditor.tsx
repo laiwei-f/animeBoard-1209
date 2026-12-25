@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { ArrowDownUp, Calendar, ChevronDown, ChevronRight, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import type { VolKind, VolumeItem } from '../types';
 import { isFullDateStr, normalizePartialDate, partialDateSortKey } from '../utils/date';
@@ -30,6 +30,7 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
 }) => {
   const [open, setOpen] = useState(defaultOpen);
   const [kindFilter, setKindFilter] = useState<'all' | VolKind>('all');
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   const normalized = normalizeVolumes(volumes);
   const baseStartVol = normalizeStartVol(startVol);
@@ -86,12 +87,19 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
     onChange(sorted);
   };
 
-  const handleAddVolume = (kind: VolKind = '正卷') => {
+  const handleAddVolume = (kind: VolKind = '正卷', scrollToBottom = false) => {
     onChange([
       ...normalized,
       { id: genVolumeId(), kind, name: '', intro: '', date: '', links: [], read: false, notes: [] },
     ]);
     setOpen(true);
+    if (scrollToBottom) {
+      window.setTimeout(() => {
+        if (listRef.current) {
+          listRef.current.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' });
+        }
+      }, 30);
+    }
   };
 
   const updateAt = (idx: number, patch: Partial<VolumeItem>) => {
@@ -181,7 +189,7 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
           {shown.length === 0 ? (
             <p className="text-xs text-zinc-400 py-2 text-center">暂无符合条件的卷目，可点击右上角“新增卷/话”。</p>
           ) : (
-            <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
+            <div ref={listRef} className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
               {shown.map(({ v, idx, label: rowLabel }) => (
                 <div key={idx} className="bg-white border border-zinc-200 rounded-lg p-2.5 space-y-2">
                   <div className="flex items-center flex-wrap gap-2">
@@ -271,6 +279,16 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
                 </div>
               ))}
             </div>
+          )}
+
+          {shown.length > 0 && (
+            <button
+              type="button"
+              onClick={() => handleAddVolume(kindFilter === 'all' ? defaultKind : kindFilter, true)}
+              className="w-full py-1.5 inline-flex items-center justify-center gap-1 text-[11px] font-medium text-zinc-700 bg-white border border-dashed border-zinc-300 rounded-lg hover:border-zinc-500 hover:bg-zinc-50 transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" /> 新增卷/话
+            </button>
           )}
         </div>
       )}

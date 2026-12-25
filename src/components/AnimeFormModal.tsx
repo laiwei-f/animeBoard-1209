@@ -2170,6 +2170,34 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                     </div>
                   );
                   })}
+                  {extraEpisodes.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const defaultSrcId = adaptations.find((ad) => ad.sourceId)?.sourceId || '';
+                        setExtraEpisodes((p) => [
+                          ...p,
+                          {
+                            type: 'OVA',
+                            epNo: `OVA ${p.length + 1}`,
+                            title: '',
+                            airDate: '',
+                            count: 1,
+                            watched: 0,
+                            adaptRange: '',
+                            adaptSourceId: defaultSrcId,
+                            adaptedVolumes: [],
+                            adaptedVolumeIds: [],
+                            links: [],
+                            notes: [],
+                          },
+                        ]);
+                      }}
+                      className="w-full py-1.5 inline-flex items-center justify-center gap-1 text-[11px] font-medium text-teal-800 bg-white/85 border border-dashed border-teal-300 rounded-lg hover:border-teal-500 hover:bg-teal-50 transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> 添加特典
+                    </button>
+                  )}
                 </div>
 
                 {/* Season Parts (when not completed) */}
