@@ -87,7 +87,7 @@ interface SeriesShelfModalProps {
   animeList: AnimeItem[];
   initialDetailSourceId: string | null;
   initialPreviewAnimeId?: string | null;
-  initialPreviewExtraIdx?: number | null;
+  initialPreviewFocusTarget?: 'all' | 'main' | number;
   localOpenMode: string;
   openerCfg: OpenerConfig;
   onPlusSourceKind: (srcId: string, kind: VolKind) => void;
@@ -124,7 +124,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
   animeList,
   initialDetailSourceId,
   initialPreviewAnimeId = null,
-  initialPreviewExtraIdx = null,
+  initialPreviewFocusTarget = 'all',
   localOpenMode,
   openerCfg,
   onPlusSourceKind,
@@ -144,7 +144,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
   const [detailSourceId, setDetailSourceId] = useState<string | null>(null);
   const [noteInputs, setNoteInputs] = useState<Record<string, string>>({});
   const [previewAnimeId, setPreviewAnimeId] = useState<string | null>(null);
-  const [previewExtraIdx, setPreviewExtraIdx] = useState<number | null>(null);
+  const [previewFocusTarget, setPreviewFocusTarget] = useState<'all' | 'main' | number>('all');
 
   useEffect(() => {
     try {
@@ -158,9 +158,9 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
     if (open) {
       setDetailSourceId(initialDetailSourceId);
       setPreviewAnimeId(initialPreviewAnimeId || null);
-      setPreviewExtraIdx(typeof initialPreviewExtraIdx === 'number' ? initialPreviewExtraIdx : null);
+      setPreviewFocusTarget(initialPreviewFocusTarget ?? 'all');
     }
-  }, [open, initialDetailSourceId, initialPreviewAnimeId, initialPreviewExtraIdx]);
+  }, [open, initialDetailSourceId, initialPreviewAnimeId, initialPreviewFocusTarget]);
 
   useEffect(() => {
     if (!open || !detailSourceId || !previewAnimeId) return;
@@ -171,7 +171,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
       }
     }, 80);
     return () => window.clearTimeout(t);
-  }, [open, detailSourceId, previewAnimeId, previewExtraIdx]);
+  }, [open, detailSourceId, previewAnimeId, previewFocusTarget]);
 
   const filteredSources = useMemo(() => {
     const kw = search.trim().toLowerCase();
@@ -245,12 +245,22 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
 
   const previewAnime = previewAnimeId ? animeList.find((a) => a.id === previewAnimeId) || null : null;
   const focusedExtraEntry = (() => {
-    if (!detailSource || !previewAnime || typeof previewExtraIdx !== 'number') return null;
-    const raw = (previewAnime.extraEpisodes || [])[previewExtraIdx];
+    if (!detailSource || !previewAnime || typeof previewFocusTarget !== 'number') return null;
+    const raw = (previewAnime.extraEpisodes || [])[previewFocusTarget];
     if (!raw || raw.adaptSourceId !== detailSource.id) return null;
-    const epNo = (raw.epNo || `${(raw.type || 'OVA').trim().toUpperCase()} ${previewExtraIdx + 1}`).trim();
-    return { idx: previewExtraIdx, raw, epNo };
+    const epNo = (raw.epNo || `${(raw.type || 'OVA').trim().toUpperCase()} ${previewFocusTarget + 1}`).trim();
+    return { idx: previewFocusTarget, raw, epNo };
   })();
+  const isMainOnlyFocus = previewFocusTarget === 'main';
+  const hasExtrasForSource = Boolean(
+    detailSource &&
+      previewAnime &&
+      (previewAnime.extraEpisodes || []).some(
+        (ex) =>
+          ex.adaptSourceId === detailSource.id &&
+          (Boolean(ex.adaptRange?.trim()) || (Array.isArray(ex.adaptedVolumes) && ex.adaptedVolumes.length > 0))
+      )
+  );
 
   const mainAdaptedVolIdxSet = new Set<number>();
   const extraVolLabelsMap = new Map<number, string[]>();
@@ -286,33 +296,35 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
           if (ad.rangeText?.trim()) displayRangeParts.push(ad.rangeText.trim());
         });
       }
-      (previewAnime.extraEpisodes || []).forEach((ex, exIdx) => {
-        if (ex.adaptSourceId !== detailSource.id) return;
-        const rawRange = (ex.adaptRange || '').trim();
-        const hasVols = Array.isArray(ex.adaptedVolumes) && ex.adaptedVolumes.length > 0;
-        if (!rawRange && !hasVols) return;
-        const epLabel = (ex.epNo || `${(ex.type || 'OVA').trim().toUpperCase()} ${exIdx + 1}`).trim();
-        const exVols = resolveAdaptedVolIndices(detailSource, [
-          {
-            sourceId: detailSource.id,
-            sourceType: detailSource.type,
-            sourceTitle: detailSource.title,
-            unit: detailSource.unit,
-            rangeText: rawRange,
-            isDiscontinuous: false,
-            note: '',
-            adaptedVolumes: hasVols ? ex.adaptedVolumes : [],
-          },
-        ]);
-        exVols.forEach((vIdx) => {
-          const arr = extraVolLabelsMap.get(vIdx) || [];
-          if (!arr.includes(epLabel)) arr.push(epLabel);
-          extraVolLabelsMap.set(vIdx, arr);
+      if (!isMainOnlyFocus) {
+        (previewAnime.extraEpisodes || []).forEach((ex, exIdx) => {
+          if (ex.adaptSourceId !== detailSource.id) return;
+          const rawRange = (ex.adaptRange || '').trim();
+          const hasVols = Array.isArray(ex.adaptedVolumes) && ex.adaptedVolumes.length > 0;
+          if (!rawRange && !hasVols) return;
+          const epLabel = (ex.epNo || `${(ex.type || 'OVA').trim().toUpperCase()} ${exIdx + 1}`).trim();
+          const exVols = resolveAdaptedVolIndices(detailSource, [
+            {
+              sourceId: detailSource.id,
+              sourceType: detailSource.type,
+              sourceTitle: detailSource.title,
+              unit: detailSource.unit,
+              rangeText: rawRange,
+              isDiscontinuous: false,
+              note: '',
+              adaptedVolumes: hasVols ? ex.adaptedVolumes : [],
+            },
+          ]);
+          exVols.forEach((vIdx) => {
+            const arr = extraVolLabelsMap.get(vIdx) || [];
+            if (!arr.includes(epLabel)) arr.push(epLabel);
+            extraVolLabelsMap.set(vIdx, arr);
+          });
+          if (rawRange) {
+            displayRangeParts.push(`${epLabel}: ${rawRange}`);
+          }
         });
-        if (rawRange) {
-          displayRangeParts.push(`${epLabel}: ${rawRange}`);
-        }
-      });
+      }
     }
   }
 
@@ -939,12 +951,12 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                                 key={a.id}
                                 type="button"
                                 onClick={() => {
-                                  if (isSelected && previewExtraIdx === null) {
+                                  if (isSelected && previewFocusTarget === 'all') {
                                     setPreviewAnimeId(null);
                                   } else {
                                     setPreviewAnimeId(a.id);
                                   }
-                                  setPreviewExtraIdx(null);
+                                  setPreviewFocusTarget('all');
                                 }}
                                 className={`w-full text-left p-2.5 rounded-lg border transition-all ${
                                   isSelected
@@ -1004,7 +1016,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                               onClick={() => {
                                 setDetailSourceId(s.id);
                                 setPreviewAnimeId(null);
-                                setPreviewExtraIdx(null);
+                                setPreviewFocusTarget('all');
                               }}
                               className={`w-full text-left px-2.5 py-2 rounded-lg border text-xs transition-all ${
                                 isCurrent
@@ -1052,6 +1064,8 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                             >
                               {focusedExtraEntry
                                 ? `特典改编定位 · ${focusedExtraEntry.epNo}`
+                                : isMainOnlyFocus
+                                ? '正篇改编定位'
                                 : '关联动画预览'}
                             </span>
                             <span className="font-semibold text-sm">
@@ -1087,10 +1101,19 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                           {focusedExtraEntry && (
                             <button
                               type="button"
-                              onClick={() => setPreviewExtraIdx(null)}
+                              onClick={() => setPreviewFocusTarget('all')}
                               className="px-2.5 py-1.5 bg-teal-500/20 hover:bg-teal-500/35 text-teal-100 border border-teal-400/30 rounded-lg font-medium transition-colors"
                             >
                               显示本部全部改编
+                            </button>
+                          )}
+                          {isMainOnlyFocus && hasExtrasForSource && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewFocusTarget('all')}
+                              className="px-2.5 py-1.5 bg-indigo-500/25 hover:bg-indigo-500/40 text-indigo-100 border border-indigo-400/35 rounded-lg font-medium transition-colors"
+                            >
+                              含特典一起显示
                             </button>
                           )}
                           <button
@@ -1107,7 +1130,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                             type="button"
                             onClick={() => {
                               setPreviewAnimeId(null);
-                              setPreviewExtraIdx(null);
+                              setPreviewFocusTarget('all');
                             }}
                             className="p-1 text-indigo-300 hover:text-white"
                           >

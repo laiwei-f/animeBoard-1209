@@ -335,7 +335,7 @@ export default function App() {
   const [shelfOpen, setShelfOpen] = useState(false);
   const [shelfInitialDetailId, setShelfInitialDetailId] = useState<string | null>(null);
   const [shelfInitialPreviewAnimeId, setShelfInitialPreviewAnimeId] = useState<string | null>(null);
-  const [shelfInitialExtraIdx, setShelfInitialExtraIdx] = useState<number | null>(null);
+  const [shelfInitialFocusTarget, setShelfInitialFocusTarget] = useState<'all' | 'main' | number>('all');
   const [sourceEditorState, setSourceEditorState] = useState<{
     open: boolean;
     seriesScope: string | null;
@@ -1288,7 +1288,7 @@ export default function App() {
   };
 
   const handleJumpSource = useCallback(
-    (sourceId: string, sourceTitle: string, animeId?: string, focusExtraIdx?: number) => {
+    (sourceId: string, sourceTitle: string, animeId?: string, focusTarget?: 'all' | 'main' | number) => {
       const sources = storeSnapshotRef.current.seriesSources;
       const found =
         sources.find((s) => s.id === sourceId) ||
@@ -1296,7 +1296,7 @@ export default function App() {
         null;
       setShelfInitialDetailId(found ? found.id : null);
       setShelfInitialPreviewAnimeId(animeId || null);
-      setShelfInitialExtraIdx(typeof focusExtraIdx === 'number' ? focusExtraIdx : null);
+      setShelfInitialFocusTarget(focusTarget ?? 'all');
       setShelfOpen(true);
     },
     []
@@ -3404,13 +3404,13 @@ export default function App() {
             setShelfOpen(false);
             setShelfInitialDetailId(null);
             setShelfInitialPreviewAnimeId(null);
-            setShelfInitialExtraIdx(null);
+            setShelfInitialFocusTarget('all');
           }}
           seriesSources={seriesSources}
           animeList={animeList}
           initialDetailSourceId={shelfInitialDetailId}
           initialPreviewAnimeId={shelfInitialPreviewAnimeId}
-          initialPreviewExtraIdx={shelfInitialExtraIdx}
+          initialPreviewFocusTarget={shelfInitialFocusTarget}
           localOpenMode={localOpenMode}
           openerCfg={openerCfg}
           onPlusSourceKind={handlePlusSourceKind}
