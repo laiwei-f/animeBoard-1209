@@ -1359,6 +1359,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                                               setNoteInputs((p) => ({ ...p, [noteKey]: e.target.value }))
                                             }
                                             onKeyDown={(e) => {
+                                              if (e.nativeEvent.isComposing) return;
                                               if (e.key === 'Enter' && noteVal.trim()) {
                                                 e.preventDefault();
                                                 onAddVolumeNote(detailSource.id, k, volNo, noteVal);

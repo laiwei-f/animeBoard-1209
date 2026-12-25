@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { packRowsByWidth, useContainerMeasure, useVirtualWindow } from '../hooks/useVirtualWindow';
 import {
   ArrowLeft,
@@ -551,7 +551,10 @@ interface PureMangaCardProps {
   onOpenQuickAddLink: (item: PureMangaItem) => void;
   onOpenEdit: (item: PureMangaItem) => void;
   onRequestDelete: (item: PureMangaItem) => void;
+  fillRow?: boolean;
 }
+
+const estimateMangaBodyHeight = (isCompactCard: boolean): number => (isCompactCard ? 138 : 162);
 
 const PureMangaCard: React.FC<PureMangaCardProps> = ({
   item,
@@ -575,9 +578,12 @@ const PureMangaCard: React.FC<PureMangaCardProps> = ({
   onOpenQuickAddLink,
   onOpenEdit,
   onRequestDelete,
+  fillRow = false,
 }) => {
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const [measuredBodyH, setMeasuredBodyH] = useState<number>(isCompactCard ? 118 : 138);
+  const [measuredBodyH, setMeasuredBodyH] = useState<number>(() =>
+    estimateMangaBodyHeight(isCompactCard)
+  );
   const [hasMeasuredBody, setHasMeasuredBody] = useState(false);
 
   useEffect(() => {
@@ -623,12 +629,25 @@ const PureMangaCard: React.FC<PureMangaCardProps> = ({
 
   return (
     <article
-      style={{
-        width: `${dynamicCardWidth}px`,
-        maxWidth: '100%',
-        height: `${safeCardHeight}px`,
-      }}
-      className="group bg-white border border-zinc-200/90 hover:border-zinc-400 rounded-2xl overflow-hidden flex flex-col shrink-0 transition-[border-color,box-shadow] duration-200 shadow-xs hover:shadow-md"
+      style={
+        fillRow
+          ? {
+              flexGrow: dynamicCardWidth,
+              flexShrink: 1,
+              flexBasis: `${dynamicCardWidth}px`,
+              minWidth: 0,
+              maxWidth: '100%',
+              height: `${safeCardHeight}px`,
+            }
+          : {
+              width: `${dynamicCardWidth}px`,
+              maxWidth: '100%',
+              height: `${safeCardHeight}px`,
+            }
+      }
+      className={`group bg-white border border-zinc-200/90 hover:border-zinc-400 rounded-2xl overflow-hidden flex flex-col ${
+        fillRow ? '' : 'shrink-0'
+      } transition-[border-color,box-shadow] duration-200 shadow-xs hover:shadow-md`}
     >
       {/* Edge-to-edge Full-View Cover Thumbnail with smooth hover zoom */}
       <div
@@ -2109,15 +2128,19 @@ export const PureMangaView: React.FC<PureMangaViewProps> = React.memo(({
   const safeCardHeight = clampCardHeight(cardHeight);
   const isCompactCard = safeCardHeight < 345;
   const mangaMeasure = useContainerMeasure(1024);
-  const packedMangaRows = useMemo(() => {
-    // Slightly smaller body estimate keeps row packing conservative so cards never wrap unexpectedly
-    const estBodyH = isCompactCard ? 106 : 122;
-    const estPreviewH = Math.max(120, safeCardHeight - estBodyH);
-    return packRowsByWidth(filteredItems, mangaMeasure.width, 16, (it) => {
+  const getMangaEstimatedCardWidth = useCallback(
+    (it: PureMangaItem) => {
+      const estBodyH = estimateMangaBodyHeight(isCompactCard);
+      const estPreviewH = Math.max(120, safeCardHeight - estBodyH);
       const ratio = coverRatios[it.id] || it.coverAspectRatio || 0.75;
       return Math.max(152, Math.min(820, Math.round(estPreviewH * ratio)));
-    });
-  }, [filteredItems, mangaMeasure.width, safeCardHeight, isCompactCard, coverRatios]);
+    },
+    [isCompactCard, safeCardHeight, coverRatios]
+  );
+  const packedMangaRows = useMemo(
+    () => packRowsByWidth(filteredItems, mangaMeasure.width, 16, getMangaEstimatedCardWidth),
+    [filteredItems, mangaMeasure.width, getMangaEstimatedCardWidth]
+  );
   const mangaVWin = useVirtualWindow({
     containerEl: mangaMeasure.element,
     rowCount: packedMangaRows.length,
@@ -3055,16 +3078,24 @@ export const PureMangaView: React.FC<PureMangaViewProps> = React.memo(({
           className="space-y-4"
           style={{ paddingTop: `${mangaVWin.topPadding}px`, paddingBottom: `${mangaVWin.bottomPadding}px` }}
         >
-          {packedMangaRows.slice(mangaVWin.startRow, mangaVWin.endRow + 1).map((row, offset) => (
-            <div key={mangaVWin.startRow + offset} className="flex flex-nowrap gap-4 items-stretch">
-              {row.map((item) => {
-                const coverId = item.localCoverId || item.id;
-                return (
-                  <PureMangaCard
-                    key={item.id}
-                    item={item}
-                    safeCardHeight={safeCardHeight}
-                    isCompactCard={isCompactCard}
+          {packedMangaRows.slice(mangaVWin.startRow, mangaVWin.endRow + 1).map((row, offset) => {
+            const rowIndex = mangaVWin.startRow + offset;
+            const isLastRow = rowIndex === packedMangaRows.length - 1;
+            const estRowWidth =
+              row.reduce((sum, it) => sum + getMangaEstimatedCardWidth(it), 0) +
+              Math.max(0, row.length - 1) * 16;
+            const shouldFillRow = !isLastRow || estRowWidth >= mangaMeasure.width * 0.65;
+            return (
+              <div key={rowIndex} className="flex flex-nowrap gap-4 items-stretch w-full">
+                {row.map((item) => {
+                  const coverId = item.localCoverId || item.id;
+                  return (
+                    <PureMangaCard
+                      key={item.id}
+                      item={item}
+                      safeCardHeight={safeCardHeight}
+                      isCompactCard={isCompactCard}
+                      fillRow={shouldFillRow}
                     liveRatio={coverRatios[item.id]}
                     cacheVersion={coverVersions[coverId] || 0}
                     isCachedLocally={cachedCoverIds.has(coverId)}
@@ -3098,8 +3129,9 @@ export const PureMangaView: React.FC<PureMangaViewProps> = React.memo(({
                   />
                 );
               })}
-            </div>
-          ))}
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -3932,6 +3964,7 @@ export const PureMangaView: React.FC<PureMangaViewProps> = React.memo(({
                       value={siteKeywordInput}
                       onChange={(e) => setSiteKeywordInput(e.target.value)}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return;
                         if (e.key === 'Enter') {
                           const kw = siteKeywordInput.trim();
                           setSiteAppliedKeyword(kw);

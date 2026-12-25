@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   BarChart3,
@@ -7,6 +7,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  ExternalLink,
   Film,
   GitBranch,
   Info,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react';
 import type { EnrichedAnime, EpisodeInfo, ExtraEpisodeDetail, LinkItem, OpenerConfig, SeriesSource } from '../types';
 import { formatDate, formatHM, isFullDateStr } from '../utils/date';
+import { isLocalPath, openExternalOrLocalLink } from '../utils/links';
 import {
   entryKindLabel,
   getEpisodeInfo,
@@ -142,6 +144,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
 }) => {
   const [editingTarget, setEditingTarget] = useState<EditingEpisodeTarget>(null);
   const [newNoteText, setNewNoteText] = useState('');
+  const [draftTitle, setDraftTitle] = useState('');
+  const [draftIntro, setDraftIntro] = useState('');
+  const isComposingTitleRef = useRef(false);
+  const isComposingIntroRef = useRef(false);
   const [miniCalMonth, setMiniCalMonth] = useState<{ year: number; month: number }>(() => {
     const now = new Date();
     return { year: now.getFullYear(), month: now.getMonth() };
@@ -254,6 +260,35 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
   useEffect(() => {
     setEditingTarget(null);
     setNewNoteText('');
+  }, [item?.id]);
+
+  useEffect(() => {
+    isComposingTitleRef.current = false;
+    isComposingIntroRef.current = false;
+    if (!item || !editingTarget) {
+      setDraftTitle('');
+      setDraftIntro('');
+      return;
+    }
+    if (editingTarget.kind === 'main') {
+      const info = getEpisodeInfo(item, editingTarget.epNo);
+      setDraftTitle(info?.title || '');
+      setDraftIntro(info?.intro || '');
+    } else {
+      const ex = item.extraEpisodes.find((e) => e.idx === editingTarget.extraIdx);
+      const detail = ex ? getExtraEpisodeDetail(ex, editingTarget.subIdx) : null;
+      setDraftTitle(detail?.title || '');
+      setDraftIntro(detail?.intro || '');
+    }
+  }, [
+    item?.id,
+    editingTarget?.kind,
+    editingTarget?.kind === 'main' ? editingTarget.epNo : -1,
+    editingTarget?.kind === 'extra' ? editingTarget.extraIdx : -1,
+    editingTarget?.kind === 'extra' ? editingTarget.subIdx : -1,
+  ]);
+
+  useEffect(() => {
     if (!item || item.isMediaOnly) {
       setSelectedCalDate('');
       return;
@@ -899,7 +934,301 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
           </>
         )}
 
-        {activeTab === 'episodes' && !item.isMediaOnly && (
+        {activeTab === 'episodes' && !item.isMediaOnly && (() => {
+          const episodeDetailEditorEl =
+            editingMainInfo || (editingExtraObj && editingExtraDetail) ? (
+              <div className="border border-zinc-300 rounded-xl p-3.5 bg-zinc-50/80 space-y-2.5 shadow-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <strong className="text-xs font-semibold text-zinc-900">
+                      {editingMainInfo
+                        ? `第 ${editingMainInfo.epNo} 集 详情编辑`
+                        : `${editingExtraLabel} (${editingExtraObj?.type}) 详情编辑`}
+                    </strong>
+                    {editingExtraObj?.airDate && (
+                      <span className="text-[10px] font-mono-num text-zinc-500 bg-white border border-zinc-200 px-1.5 py-0.5 rounded shrink-0">
+                        {editingExtraObj.airDate}
+                      </span>
+                    )}
+                    {editingExtraObj &&
+                      (editingExtraObj.adaptRange ||
+                        (editingExtraObj.adaptedVolumeIds?.length || 0) > 0 ||
+                        (editingExtraObj.adaptedVolumes?.length || 0) > 0) && (
+                        <span className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200/80 px-1.5 py-0.5 rounded shrink-0">
+                          改编：
+                          {editingExtraObj.adaptRange ||
+                            filterPickedVolEntries(
+                              getVolEntries(
+                                editingExtraObj.adaptSourceId
+                                  ? sourceMap.get(editingExtraObj.adaptSourceId)
+                                  : undefined
+                              ),
+                              editingExtraObj.adaptedVolumeIds,
+                              editingExtraObj.adaptedVolumes
+                            )
+                              .map((en) => en.label)
+                              .join('、')}
+                        </span>
+                      )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingTarget(null)}
+                    className="text-xs text-zinc-500 hover:text-zinc-900 shrink-0"
+                  >
+                    收起
+                  </button>
+                </div>
+
+                <input
+                  type="text"
+                  value={draftTitle}
+                  onCompositionStart={() => {
+                    isComposingTitleRef.current = true;
+                  }}
+                  onCompositionEnd={(e) => {
+                    isComposingTitleRef.current = false;
+                    const val = e.currentTarget.value;
+                    setDraftTitle(val);
+                    if (editingMainInfo) {
+                      onUpdateEpisodeInfo(item.id, editingMainInfo.epNo, (prev) => ({ ...prev, title: val }));
+                    } else if (editingExtraObj) {
+                      onUpdateExtraEpisodeDetail(item.id, editingExtraObj.idx, editingExtraSubIdx, (prev) => ({
+                        ...prev,
+                        title: val,
+                      }));
+                    }
+                  }}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setDraftTitle(val);
+                    if (isComposingTitleRef.current) return;
+                    if (editingMainInfo) {
+                      onUpdateEpisodeInfo(item.id, editingMainInfo.epNo, (prev) => ({ ...prev, title: val }));
+                    } else if (editingExtraObj) {
+                      onUpdateExtraEpisodeDetail(item.id, editingExtraObj.idx, editingExtraSubIdx, (prev) => ({
+                        ...prev,
+                        title: val,
+                      }));
+                    }
+                  }}
+                  placeholder="本集标题（可选）"
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-zinc-200 rounded-md focus:outline-none focus:border-zinc-400"
+                />
+
+                <textarea
+                  rows={2}
+                  value={draftIntro}
+                  onCompositionStart={() => {
+                    isComposingIntroRef.current = true;
+                  }}
+                  onCompositionEnd={(e) => {
+                    isComposingIntroRef.current = false;
+                    const val = e.currentTarget.value;
+                    setDraftIntro(val);
+                    if (editingMainInfo) {
+                      onUpdateEpisodeInfo(item.id, editingMainInfo.epNo, (prev) => ({ ...prev, intro: val }));
+                    } else if (editingExtraObj) {
+                      onUpdateExtraEpisodeDetail(item.id, editingExtraObj.idx, editingExtraSubIdx, (prev) => ({
+                        ...prev,
+                        intro: val,
+                      }));
+                    }
+                  }}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setDraftIntro(val);
+                    if (isComposingIntroRef.current) return;
+                    if (editingMainInfo) {
+                      onUpdateEpisodeInfo(item.id, editingMainInfo.epNo, (prev) => ({ ...prev, intro: val }));
+                    } else if (editingExtraObj) {
+                      onUpdateExtraEpisodeDetail(item.id, editingExtraObj.idx, editingExtraSubIdx, (prev) => ({
+                        ...prev,
+                        intro: val,
+                      }));
+                    }
+                  }}
+                  placeholder="本集简介（可选）"
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-zinc-200 rounded-md focus:outline-none focus:border-zinc-400 resize-y"
+                />
+
+                <LinkListEditor
+                  scopeKey={
+                    editingMainInfo
+                      ? `${item.id}-main-${editingMainInfo.epNo}`
+                      : editingExtraObj
+                      ? `${item.id}-extra-${editingExtraObj.idx}-${editingExtraSubIdx}`
+                      : item.id
+                  }
+                  links={editingMainInfo ? editingMainInfo.links : editingExtraDetail?.links || []}
+                  title="本集观看地址"
+                  onOpenLink={(url) => openExternalOrLocalLink(url, localOpenMode, openerCfg, onToast)}
+                  onChange={(nextLinks) => {
+                    if (editingMainInfo) {
+                      onUpdateEpisodeInfo(item.id, editingMainInfo.epNo, (prev) => ({ ...prev, links: nextLinks }));
+                    } else if (editingExtraObj) {
+                      onUpdateExtraEpisodeDetail(item.id, editingExtraObj.idx, editingExtraSubIdx, (prev) => ({
+                        ...prev,
+                        links: nextLinks,
+                      }));
+                    }
+                  }}
+                />
+
+                <div className="space-y-1.5 pt-1">
+                  {(editingMainInfo ? editingMainInfo.notes : editingExtraDetail?.notes || []).map((n, ni) => {
+                    const trimmedNote = n.trim();
+                    const urlMatch = trimmedNote.match(/https?:\/\/[^\s]+/i);
+                    const isLocalNote = !urlMatch && isLocalPath(trimmedNote);
+                    const noteTarget = urlMatch ? urlMatch[0] : isLocalNote ? trimmedNote : '';
+                    const isPureLinkNote = Boolean(noteTarget && trimmedNote === noteTarget);
+                    const compactLinkLabel = (() => {
+                      if (!noteTarget) return n;
+                      if (isLocalNote) {
+                        const parts = noteTarget.split(/[\\/]+/).filter(Boolean);
+                        return parts.length >= 2
+                          ? `${parts[parts.length - 2]}/${parts[parts.length - 1]}`
+                          : parts[0] || noteTarget;
+                      }
+                      try {
+                        const u = new URL(noteTarget);
+                        const host = u.hostname.replace(/^www\./i, '');
+                        const path = u.pathname === '/' ? '' : u.pathname;
+                        return `${host}${path}`;
+                      } catch {
+                        return noteTarget.replace(/^https?:\/\/(www\.)?/i, '');
+                      }
+                    })();
+
+                    if (isPureLinkNote) {
+                      return (
+                        <div
+                          key={ni}
+                          className="group/note flex items-center gap-2 text-xs bg-white border border-zinc-200/90 hover:border-sky-300 rounded-lg px-2 py-1.5 transition-colors"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openExternalOrLocalLink(noteTarget, localOpenMode, openerCfg, onToast)
+                            }
+                            title={`打开：${noteTarget}`}
+                            className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                          >
+                            <span className="w-5 h-5 rounded-md bg-zinc-100 group-hover/note:bg-sky-50 text-zinc-500 group-hover/note:text-sky-600 inline-flex items-center justify-center shrink-0 transition-colors">
+                              <Link2 className="w-3 h-3" />
+                            </span>
+                            <span className="text-zinc-700 group-hover/note:text-sky-700 truncate font-medium transition-colors">
+                              {compactLinkLabel}
+                            </span>
+                            <ExternalLink className="w-3 h-3 text-zinc-400 group-hover/note:text-sky-600 shrink-0 ml-auto transition-colors" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (editingMainInfo) {
+                                onUpdateEpisodeInfo(item.id, editingMainInfo.epNo, (prev) => ({
+                                  ...prev,
+                                  notes: prev.notes.filter((_, idx) => idx !== ni),
+                                }));
+                              } else if (editingExtraObj) {
+                                onUpdateExtraEpisodeDetail(item.id, editingExtraObj.idx, editingExtraSubIdx, (prev) => ({
+                                  ...prev,
+                                  notes: prev.notes.filter((_, idx) => idx !== ni),
+                                }));
+                              }
+                            }}
+                            className="p-0.5 text-zinc-300 hover:text-rose-600 shrink-0 transition-colors"
+                            title="删除"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div
+                        key={ni}
+                        className="flex items-center justify-between gap-2 text-xs bg-white border border-zinc-200/90 rounded-lg px-2.5 py-1.5"
+                      >
+                        <span className="text-zinc-700 truncate min-w-0 flex-1" title={n}>
+                          {n}
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {noteTarget && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openExternalOrLocalLink(noteTarget, localOpenMode, openerCfg, onToast)
+                              }
+                              className="p-1 text-zinc-400 hover:text-sky-600 hover:bg-sky-50 rounded-md transition-colors"
+                              title={`打开：${noteTarget}`}
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (editingMainInfo) {
+                                onUpdateEpisodeInfo(item.id, editingMainInfo.epNo, (prev) => ({
+                                  ...prev,
+                                  notes: prev.notes.filter((_, idx) => idx !== ni),
+                                }));
+                              } else if (editingExtraObj) {
+                                onUpdateExtraEpisodeDetail(item.id, editingExtraObj.idx, editingExtraSubIdx, (prev) => ({
+                                  ...prev,
+                                  notes: prev.notes.filter((_, idx) => idx !== ni),
+                                }));
+                              }
+                            }}
+                            className="p-0.5 text-zinc-300 hover:text-rose-600 shrink-0 transition-colors"
+                            title="删除"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <input
+                    type="text"
+                    value={newNoteText}
+                    onChange={(e) => setNewNoteText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === 'Enter' && newNoteText.trim()) {
+                        e.preventDefault();
+                        const text = newNoteText.trim();
+                        setNewNoteText('');
+                        if (editingMainInfo) {
+                          onUpdateEpisodeInfo(item.id, editingMainInfo.epNo, (prev) => ({
+                            ...prev,
+                            notes: [...prev.notes, text],
+                          }));
+                        } else if (editingExtraObj) {
+                          onUpdateExtraEpisodeDetail(item.id, editingExtraObj.idx, editingExtraSubIdx, (prev) => ({
+                            ...prev,
+                            notes: [...prev.notes, text],
+                          }));
+                        }
+                      }
+                    }}
+                    placeholder="+ 添加本集备注，按回车提交"
+                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-dashed border-zinc-300 rounded-md focus:outline-none focus:border-zinc-500"
+                  />
+                </div>
+              </div>
+            ) : null;
+
+          const mainEditingIdx =
+            editingTarget?.kind === 'main' ? editingTarget.epNo - item.startEp : -1;
+          const mainInsertAfterIdx =
+            mainEditingIdx >= 0 && mainEditingIdx < item.totalEp
+              ? Math.min(item.totalEp - 1, Math.floor(mainEditingIdx / 3) * 3 + 2)
+              : -1;
+
+          return (
           <div className="space-y-4">
             {/* Section 1: Main Episodes */}
             <div className="space-y-2.5">
@@ -923,41 +1252,50 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                   );
 
                   return (
-                    <div
-                      key={epNo}
-                      onClick={() => setEditingTarget(isEditing ? null : { kind: 'main', epNo })}
-                      className={`rounded-lg border p-2 cursor-pointer transition-all ${
-                        isEditing
-                          ? 'border-zinc-900 bg-zinc-50'
-                          : isWatched
-                          ? 'border-emerald-200 bg-emerald-50/50'
-                          : 'border-zinc-200 bg-white hover:border-zinc-400'
-                      } ${!isAired ? 'opacity-50' : ''}`}
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="text-xs font-mono-num font-semibold text-zinc-900">第{epNo}集</span>
-                        <button
-                          type="button"
-                          disabled={!isAired}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (!isAired) return;
-                            const nextWatched = isWatched ? Math.max(0, epNo - item.startEp) : epNo - item.startEp + 1;
-                            onSetWatchedEp(item.id, nextWatched);
-                          }}
-                          className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
-                            isWatched
-                              ? 'bg-emerald-600 text-white'
-                              : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 disabled:opacity-40'
-                          }`}
-                        >
-                          {isWatched ? <Check className="w-3 h-3 inline" /> : '未看'}
-                        </button>
+                    <React.Fragment key={epNo}>
+                      <div
+                        onClick={() => setEditingTarget(isEditing ? null : { kind: 'main', epNo })}
+                        className={`rounded-lg border p-2 cursor-pointer transition-all ${
+                          isEditing
+                            ? 'border-zinc-900 bg-zinc-50 ring-1 ring-zinc-900/10'
+                            : isWatched
+                            ? 'border-emerald-200 bg-emerald-50/50'
+                            : 'border-zinc-200 bg-white hover:border-zinc-400'
+                        } ${!isAired ? 'opacity-50' : ''}`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-mono-num font-semibold text-zinc-900">第{epNo}集</span>
+                          <button
+                            type="button"
+                            disabled={!isAired}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (!isAired) return;
+                              const nextWatched = isWatched ? Math.max(0, epNo - item.startEp) : epNo - item.startEp + 1;
+                              onSetWatchedEp(item.id, nextWatched);
+                            }}
+                            className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
+                              isWatched
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 disabled:opacity-40'
+                            }`}
+                          >
+                            {isWatched ? <Check className="w-3 h-3 inline" /> : '未看'}
+                          </button>
+                        </div>
+                        {(info?.intro || info?.title || hasContent) && (
+                          <div
+                            className="mt-1 text-[11px] text-zinc-500 truncate"
+                            title={info?.intro || info?.title || undefined}
+                          >
+                            {info?.intro || info?.title || '已录详情'}
+                          </div>
+                        )}
                       </div>
-                      <div className="mt-1 text-[11px] text-zinc-500 truncate">
-                        {info?.title || (hasContent ? '已录详情' : '点击编辑')}
-                      </div>
-                    </div>
+                      {i === mainInsertAfterIdx && episodeDetailEditorEl && (
+                        <div className="col-span-3">{episodeDetailEditorEl}</div>
+                      )}
+                    </React.Fragment>
                   );
                 })}
               </div>
@@ -1009,6 +1347,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                             checkBtn: 'bg-teal-600 text-white',
                           };
 
+                    const extraEditingIdx =
+                      editingTarget?.kind === 'extra' && editingTarget.extraIdx === ex.idx
+                        ? editingTarget.subIdx
+                        : -1;
+                    const extraInsertAfterIdx =
+                      extraEditingIdx >= 0 && extraEditingIdx < ex.count
+                        ? Math.min(ex.count - 1, Math.floor(extraEditingIdx / 3) * 3 + 2)
+                        : -1;
+
                     return (
                       <div key={`extra-group-${ex.idx}`} className="space-y-1.5">
                         <div className={`flex items-center justify-between gap-2 px-2 py-1 rounded-md border text-[11px] ${typeTone.headBg}`}>
@@ -1051,50 +1398,59 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                             );
 
                             return (
-                              <div
-                                key={`extra-${ex.idx}-${subIdx}`}
-                                onClick={() =>
-                                  setEditingTarget(
-                                    isEditing ? null : { kind: 'extra', extraIdx: ex.idx, subIdx }
-                                  )
-                                }
-                                className={`rounded-lg border p-2 cursor-pointer transition-all ${
-                                  isEditing
-                                    ? 'border-zinc-900 bg-zinc-50'
-                                    : isWatched
-                                    ? typeTone.watchedCard
-                                    : `border-zinc-200 bg-white ${typeTone.hoverCard}`
-                                } ${!isAired ? 'opacity-50' : ''}`}
-                              >
-                                <div className="flex items-center justify-between gap-1">
-                                  <span
-                                    className={`text-xs font-mono-num font-semibold truncate ${typeTone.text}`}
-                                    title={`${subLabel}${ex.airDate ? ` · ${ex.airDate}` : ''}`}
-                                  >
-                                    {cardEpLabel}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    disabled={!isAired}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      if (!isAired) return;
-                                      const nextWatched = isWatched ? subIdx : subIdx + 1;
-                                      onSetExtraWatched(item.id, ex.idx, nextWatched);
-                                    }}
-                                    className={`text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0 ${
-                                      isWatched
-                                        ? typeTone.checkBtn
-                                        : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 disabled:opacity-40'
-                                    }`}
-                                  >
-                                    {isWatched ? <Check className="w-3 h-3 inline" /> : '未看'}
-                                  </button>
+                              <React.Fragment key={`extra-${ex.idx}-${subIdx}`}>
+                                <div
+                                  onClick={() =>
+                                    setEditingTarget(
+                                      isEditing ? null : { kind: 'extra', extraIdx: ex.idx, subIdx }
+                                    )
+                                  }
+                                  className={`rounded-lg border p-2 cursor-pointer transition-all ${
+                                    isEditing
+                                      ? 'border-zinc-900 bg-zinc-50 ring-1 ring-zinc-900/10'
+                                      : isWatched
+                                      ? typeTone.watchedCard
+                                      : `border-zinc-200 bg-white ${typeTone.hoverCard}`
+                                  } ${!isAired ? 'opacity-50' : ''}`}
+                                >
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span
+                                      className={`text-xs font-mono-num font-semibold truncate ${typeTone.text}`}
+                                      title={`${subLabel}${ex.airDate ? ` · ${ex.airDate}` : ''}`}
+                                    >
+                                      {cardEpLabel}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={!isAired}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (!isAired) return;
+                                        const nextWatched = isWatched ? subIdx : subIdx + 1;
+                                        onSetExtraWatched(item.id, ex.idx, nextWatched);
+                                      }}
+                                      className={`text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0 ${
+                                        isWatched
+                                          ? typeTone.checkBtn
+                                          : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 disabled:opacity-40'
+                                      }`}
+                                    >
+                                      {isWatched ? <Check className="w-3 h-3 inline" /> : '未看'}
+                                    </button>
+                                  </div>
+                                  {(detail.intro || detail.title || hasContent) && (
+                                    <div
+                                      className="mt-1 text-[11px] text-zinc-500 truncate"
+                                      title={detail.intro || detail.title || undefined}
+                                    >
+                                      {detail.intro || detail.title || '已录详情'}
+                                    </div>
+                                  )}
                                 </div>
-                                <div className="mt-1 text-[11px] text-zinc-500 truncate">
-                                  {detail.title || (hasContent ? '已录详情' : '点击编辑')}
-                                </div>
-                              </div>
+                                {subIdx === extraInsertAfterIdx && episodeDetailEditorEl && (
+                                  <div className="col-span-3">{episodeDetailEditorEl}</div>
+                                )}
+                              </React.Fragment>
                             );
                           })}
                         </div>
@@ -1104,161 +1460,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                 </div>
               )}
             </div>
-
-            {/* Unified Episode Detail Editor (Main or Extra) */}
-            {(editingMainInfo || (editingExtraObj && editingExtraDetail)) && (
-              <div className="border border-zinc-300 rounded-xl p-4 bg-zinc-50/70 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <strong className="text-xs font-semibold text-zinc-900 truncate">
-                      {editingMainInfo
-                        ? `第 ${editingMainInfo.epNo} 集 详情编辑`
-                        : `${editingExtraLabel} (${editingExtraObj?.type}) 详情编辑`}
-                    </strong>
-                    {editingExtraObj?.airDate && (
-                      <span className="text-[10px] font-mono-num text-zinc-500 bg-white border border-zinc-200 px-1.5 py-0.5 rounded shrink-0">
-                        {editingExtraObj.airDate}
-                      </span>
-                    )}
-                    {editingExtraObj &&
-                      (editingExtraObj.adaptRange ||
-                        (editingExtraObj.adaptedVolumeIds?.length || 0) > 0 ||
-                        (editingExtraObj.adaptedVolumes?.length || 0) > 0) && (
-                        <span className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200/80 px-1.5 py-0.5 rounded shrink-0">
-                          改编：
-                          {editingExtraObj.adaptRange ||
-                            filterPickedVolEntries(
-                              getVolEntries(
-                                editingExtraObj.adaptSourceId
-                                  ? sourceMap.get(editingExtraObj.adaptSourceId)
-                                  : undefined
-                              ),
-                              editingExtraObj.adaptedVolumeIds,
-                              editingExtraObj.adaptedVolumes
-                            )
-                              .map((en) => en.label)
-                              .join('、')}
-                        </span>
-                      )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setEditingTarget(null)}
-                    className="text-xs text-zinc-500 hover:text-zinc-900 shrink-0"
-                  >
-                    收起
-                  </button>
-                </div>
-
-                <input
-                  type="text"
-                  value={editingMainInfo ? editingMainInfo.title : editingExtraDetail?.title || ''}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (editingMainInfo) {
-                      onUpdateEpisodeInfo(item.id, editingMainInfo.epNo, (prev) => ({ ...prev, title: val }));
-                    } else if (editingExtraObj) {
-                      onUpdateExtraEpisodeDetail(item.id, editingExtraObj.idx, editingExtraSubIdx, (prev) => ({
-                        ...prev,
-                        title: val,
-                      }));
-                    }
-                  }}
-                  placeholder="本集标题（可选）"
-                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-zinc-200 rounded-md focus:outline-none focus:border-zinc-400"
-                />
-
-                <textarea
-                  rows={2}
-                  value={editingMainInfo ? editingMainInfo.intro : editingExtraDetail?.intro || ''}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (editingMainInfo) {
-                      onUpdateEpisodeInfo(item.id, editingMainInfo.epNo, (prev) => ({ ...prev, intro: val }));
-                    } else if (editingExtraObj) {
-                      onUpdateExtraEpisodeDetail(item.id, editingExtraObj.idx, editingExtraSubIdx, (prev) => ({
-                        ...prev,
-                        intro: val,
-                      }));
-                    }
-                  }}
-                  placeholder="本集简介（可选）"
-                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-zinc-200 rounded-md focus:outline-none focus:border-zinc-400 resize-y"
-                />
-
-                <LinkListEditor
-                  links={editingMainInfo ? editingMainInfo.links : editingExtraDetail?.links || []}
-                  title="本集观看地址"
-                  onChange={(nextLinks) => {
-                    if (editingMainInfo) {
-                      onUpdateEpisodeInfo(item.id, editingMainInfo.epNo, (prev) => ({ ...prev, links: nextLinks }));
-                    } else if (editingExtraObj) {
-                      onUpdateExtraEpisodeDetail(item.id, editingExtraObj.idx, editingExtraSubIdx, (prev) => ({
-                        ...prev,
-                        links: nextLinks,
-                      }));
-                    }
-                  }}
-                />
-
-                <div className="space-y-1.5 pt-1">
-                  {(editingMainInfo ? editingMainInfo.notes : editingExtraDetail?.notes || []).map((n, ni) => (
-                    <div
-                      key={ni}
-                      className="flex items-start justify-between gap-2 text-xs bg-white border border-zinc-200 rounded px-2.5 py-1.5"
-                    >
-                      <span className="text-zinc-700">{n}</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (editingMainInfo) {
-                            onUpdateEpisodeInfo(item.id, editingMainInfo.epNo, (prev) => ({
-                              ...prev,
-                              notes: prev.notes.filter((_, idx) => idx !== ni),
-                            }));
-                          } else if (editingExtraObj) {
-                            onUpdateExtraEpisodeDetail(item.id, editingExtraObj.idx, editingExtraSubIdx, (prev) => ({
-                              ...prev,
-                              notes: prev.notes.filter((_, idx) => idx !== ni),
-                            }));
-                          }
-                        }}
-                        className="text-zinc-400 hover:text-rose-600 shrink-0"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                  <input
-                    type="text"
-                    value={newNoteText}
-                    onChange={(e) => setNewNoteText(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && newNoteText.trim()) {
-                        e.preventDefault();
-                        const text = newNoteText.trim();
-                        setNewNoteText('');
-                        if (editingMainInfo) {
-                          onUpdateEpisodeInfo(item.id, editingMainInfo.epNo, (prev) => ({
-                            ...prev,
-                            notes: [...prev.notes, text],
-                          }));
-                        } else if (editingExtraObj) {
-                          onUpdateExtraEpisodeDetail(item.id, editingExtraObj.idx, editingExtraSubIdx, (prev) => ({
-                            ...prev,
-                            notes: [...prev.notes, text],
-                          }));
-                        }
-                      }
-                    }}
-                    placeholder="+ 添加本集备注，按回车提交"
-                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-dashed border-zinc-300 rounded-md focus:outline-none focus:border-zinc-500"
-                  />
-                </div>
-              </div>
-            )}
           </div>
-        )}
+          );
+        })()}
 
         {activeTab === 'info' && (
           <div className="space-y-4">

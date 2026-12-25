@@ -500,8 +500,9 @@ export default function App() {
 
         if (active && diskStore && !hasLocalCache) {
           const mergedDisk = mergeAsmrQuickPosIntoStore(diskStore);
-          const nextAnime = mergedDisk.animeList;
-          const nextSources = mergedDisk.seriesSources || [];
+          const idMig = migrateVolumeIdsAndRefs(mergedDisk.animeList, mergedDisk.seriesSources || []);
+          const nextAnime = idMig.animeList;
+          const nextSources = idMig.seriesSources;
           const nextEvents = mergedDisk.calendarEvents || [];
           const nextPureManga = Array.isArray(mergedDisk.pureMangaList) ? mergedDisk.pureMangaList : [];
           const nextPureAsmr = Array.isArray(mergedDisk.pureAsmrList) ? mergedDisk.pureAsmrList : [];
@@ -529,6 +530,7 @@ export default function App() {
             } catch {
               // ignore quota
             }
+            void idbPut(`${STORAGE_KEY}_meta`, String(savedAt));
             void idbPut(STORAGE_KEY, serialized);
           } catch {
             // ignore cache sync errors

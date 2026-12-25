@@ -276,30 +276,116 @@ export const ReadLinks: React.FC<ReadLinksProps> = ({
   );
 };
 
+interface LinkLabelInputProps {
+  value: string;
+  onCommit: (next: string) => void;
+  placeholder?: string;
+  className?: string;
+}
+
+const LinkLabelInput: React.FC<LinkLabelInputProps> = ({ value, onCommit, placeholder, className }) => {
+  const [draft, setDraft] = useState(value);
+  const isComposingRef = useRef(false);
+
+  useEffect(() => {
+    if (!isComposingRef.current) {
+      setDraft(value);
+    }
+  }, [value]);
+
+  return (
+    <input
+      type="text"
+      value={draft}
+      onCompositionStart={() => {
+        isComposingRef.current = true;
+      }}
+      onCompositionEnd={(e) => {
+        isComposingRef.current = false;
+        const val = e.currentTarget.value;
+        setDraft(val);
+        onCommit(val);
+      }}
+      onChange={(e) => {
+        const val = e.target.value;
+        setDraft(val);
+        if (!isComposingRef.current) {
+          onCommit(val);
+        }
+      }}
+      placeholder={placeholder}
+      className={className}
+    />
+  );
+};
+
 interface LinkListEditorProps {
   links: LinkItem[];
   onChange: (next: LinkItem[]) => void;
   title?: string;
+  onOpenLink?: (url: string) => void;
+  scopeKey?: string;
 }
+
+const linksSignature = (arr: LinkItem[]) =>
+  JSON.stringify(
+    arr
+      .map((l) => ({ label: (l.label || '').trim(), url: (l.url || '').trim() }))
+      .filter((l) => l.url)
+  );
 
 export const LinkListEditor: React.FC<LinkListEditorProps> = ({
   links,
   onChange,
   title = '阅读 / 观看地址（支持网页与本地路径）',
+  onOpenLink,
+  scopeKey,
 }) => {
-  const addRow = () => onChange([...links, { label: '', url: '' }]);
+  const [draftLinks, setDraftLinks] = useState<LinkItem[]>(links);
+  const lastEmittedSigRef = useRef<string>(linksSignature(links));
+  const lastScopeKeyRef = useRef<string | undefined>(scopeKey);
+
+  useEffect(() => {
+    const incomingSig = linksSignature(links);
+    if (scopeKey !== lastScopeKeyRef.current) {
+      lastScopeKeyRef.current = scopeKey;
+      lastEmittedSigRef.current = incomingSig;
+      setDraftLinks(links);
+      return;
+    }
+    if (incomingSig !== lastEmittedSigRef.current) {
+      lastEmittedSigRef.current = incomingSig;
+      setDraftLinks(links);
+    }
+  }, [links, scopeKey]);
+
+  const commitDraft = (next: LinkItem[]) => {
+    setDraftLinks(next);
+    const nonEmpty = next
+      .map((l) => ({ label: l.label || '', url: l.url || '' }))
+      .filter((l) => l.url.trim());
+    const nextSig = linksSignature(nonEmpty);
+    if (nextSig !== lastEmittedSigRef.current) {
+      lastEmittedSigRef.current = nextSig;
+      onChange(nonEmpty);
+    }
+  };
+
+  const addRow = () => {
+    setDraftLinks((prev) => [...prev, { label: '', url: '' }]);
+  };
   const updateRow = (idx: number, patch: Partial<LinkItem>) => {
-    onChange(links.map((item, i) => (i === idx ? { ...item, ...patch } : item)));
+    commitDraft(draftLinks.map((item, i) => (i === idx ? { ...item, ...patch } : item)));
   };
   const removeRow = (idx: number) => {
-    onChange(links.filter((_, i) => i !== idx));
+    commitDraft(draftLinks.filter((_, i) => i !== idx));
   };
   const moveRow = (idx: number, dir: -1 | 1) => {
     const target = idx + dir;
-    if (target < 0 || target >= links.length) return;
-    const copy = [...links];
+    if (target < 0 || target >= draftLinks.length) return;
+    const copy = [...draftLinks];
     [copy[idx], copy[target]] = [copy[target], copy[idx]];
-    onChange(copy);
+    commitDraft(copy);
   };
 
   return (
@@ -314,9 +400,9 @@ export const LinkListEditor: React.FC<LinkListEditorProps> = ({
           <Plus className="w-3 h-3" /> 添加地址
         </button>
       </div>
-      {links.length > 0 && (
+      {draftLinks.length > 0 && (
         <div className="space-y-1.5">
-          {links.map((l, idx) => {
+          {draftLinks.map((l, idx) => {
             const local = isLocalPath(l.url);
             return (
               <div key={idx} className="flex items-center gap-1.5">
@@ -331,10 +417,9 @@ export const LinkListEditor: React.FC<LinkListEditorProps> = ({
                 >
                   {l.url ? (local ? '本地' : '网页') : '—'}
                 </span>
-                <input
-                  type="text"
+                <LinkLabelInput
                   value={l.label}
-                  onChange={(e) => updateRow(idx, { label: e.target.value })}
+                  onCommit={(val) => updateRow(idx, { label: val })}
                   placeholder="名称(可选)"
                   className="w-24 px-2 py-1 text-xs bg-white border border-zinc-200 rounded-md focus:outline-none focus:border-zinc-400"
                 />
@@ -345,6 +430,16 @@ export const LinkListEditor: React.FC<LinkListEditorProps> = ({
                   placeholder="https://… 或 D:\书库\01.epub"
                   className="flex-1 min-w-0 px-2 py-1 text-xs bg-white border border-zinc-200 rounded-md focus:outline-none focus:border-zinc-400"
                 />
+                {onOpenLink && l.url.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenLink(l.url.trim())}
+                    className="p-1 text-sky-600 hover:text-sky-800 hover:bg-sky-50 rounded transition-colors shrink-0"
+                    title="打开链接"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => moveRow(idx, -1)}
@@ -357,7 +452,7 @@ export const LinkListEditor: React.FC<LinkListEditorProps> = ({
                 <button
                   type="button"
                   onClick={() => moveRow(idx, 1)}
-                  disabled={idx === links.length - 1}
+                  disabled={idx === draftLinks.length - 1}
                   className="p-1 text-zinc-400 hover:text-zinc-700 disabled:opacity-30"
                   title="下移"
                 >

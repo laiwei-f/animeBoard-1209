@@ -4557,6 +4557,7 @@ export const AsmrView: React.FC<AsmrViewProps> = React.memo(({
                       value={siteKeywordInput}
                       onChange={(e) => setSiteKeywordInput(e.target.value)}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return;
                         if (e.key === 'Enter') {
                           const kw = siteKeywordInput.trim();
                           setSiteAppliedKeyword(kw);
@@ -4705,6 +4706,7 @@ export const AsmrView: React.FC<AsmrViewProps> = React.memo(({
                           value={siteCircleSearch}
                           onChange={(e) => setSiteCircleSearch(e.target.value)}
                           onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing) return;
                             if (e.key === 'Enter' && siteCircleSearch.trim()) {
                               applySiteFacetFilters({ filterCircle: siteCircleSearch.trim() });
                               setSiteCircleMenuOpen(false);
@@ -4797,6 +4799,7 @@ export const AsmrView: React.FC<AsmrViewProps> = React.memo(({
                           value={siteVaSearch}
                           onChange={(e) => setSiteVaSearch(e.target.value)}
                           onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing) return;
                             if (e.key === 'Enter' && siteVaSearch.trim()) {
                               const val = siteVaSearch.trim();
                               if (!siteFilterVas.includes(val)) {
@@ -4900,6 +4903,7 @@ export const AsmrView: React.FC<AsmrViewProps> = React.memo(({
                           value={siteTagSearch}
                           onChange={(e) => setSiteTagSearch(e.target.value)}
                           onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing) return;
                             if (e.key === 'Enter' && siteTagSearch.trim()) {
                               const val = siteTagSearch.trim();
                               if (!siteFilterTags.includes(val)) {

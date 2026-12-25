@@ -792,6 +792,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                     value={vaInput}
                     onChange={(e) => setVaInput(e.target.value)}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         addVoiceActors(vaInput);
