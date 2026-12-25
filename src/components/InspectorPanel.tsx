@@ -1392,16 +1392,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                                   </div>
                                 )}
                                 {exNotes.length > 0 && (
-                                  <div className="mt-1 px-2 py-1.5 rounded-md bg-white/85 border border-zinc-200/80 space-y-1">
-                                    <div className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-700">
-                                      <StickyNote className="w-3 h-3 text-emerald-600 shrink-0" />
-                                      <span>备注</span>
-                                    </div>
-                                    <ul className="space-y-0.5 text-[11px] text-zinc-600">
+                                  <div
+                                    className="flex items-start gap-1.5 pl-2 pr-1.5 py-1 border-l-2 border-emerald-400/80 bg-white/55 rounded-r-md"
+                                    title="备注"
+                                  >
+                                    <StickyNote
+                                      className="w-3 h-3 text-emerald-600/90 shrink-0 mt-[3px]"
+                                      aria-label="备注"
+                                    />
+                                    <ul className="space-y-0.5 text-[11px] leading-[1.45] text-zinc-600 min-w-0 flex-1">
                                       {exNotes.map((n, ni) => (
-                                        <li key={ni} className="whitespace-pre-wrap break-words flex items-start gap-1">
-                                          <span className="text-zinc-400 shrink-0">·</span>
-                                          <span>{n}</span>
+                                        <li
+                                          key={ni}
+                                          className="whitespace-pre-wrap break-words flex items-start gap-1"
+                                        >
+                                          {exNotes.length > 1 && (
+                                            <span className="text-emerald-500/80 shrink-0">·</span>
+                                          )}
+                                          <span className="min-w-0">{n}</span>
                                         </li>
                                       ))}
                                     </ul>
