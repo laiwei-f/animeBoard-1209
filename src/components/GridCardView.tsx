@@ -266,7 +266,7 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
                 />
               </div>
 
-              {/* Extra Episode Progress Panel (subtle hairline frame matched to the outer card) */}
+              {/* Extra Episode Progress Band (full-bleed hairline band aligned flush with card grid) */}
               {extraTracks.length > 0 && (() => {
                 const renderTrackRow = (tr: (typeof extraTracks)[number]) => {
                   const trPct = tr.total > 0 ? Math.min(100, Math.round((tr.watched / tr.total) * 100)) : 0;
@@ -274,10 +274,10 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
                   const tType = tr.extraType || tr.key;
                   const color =
                     tType === 'SP'
-                      ? { text: 'text-violet-700/85', bar: 'bg-violet-600', aired: 'bg-violet-200/75' }
+                      ? { text: 'text-violet-700/85', bar: 'bg-violet-600', aired: 'bg-violet-200/85' }
                       : tType === '特别篇'
-                      ? { text: 'text-sky-700/85', bar: 'bg-sky-600', aired: 'bg-sky-200/75' }
-                      : { text: 'text-teal-700/85', bar: 'bg-teal-600', aired: 'bg-teal-200/75' };
+                      ? { text: 'text-sky-700/85', bar: 'bg-sky-600', aired: 'bg-sky-200/85' }
+                      : { text: 'text-teal-700/85', bar: 'bg-teal-600', aired: 'bg-teal-200/85' };
                   const isUnaired = tr.aired === 0;
                   return (
                     <div key={tr.key} className="flex items-center gap-2 text-[10.5px] leading-tight">
@@ -287,7 +287,7 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
                       >
                         {tr.label}
                       </span>
-                      <div className="flex-1 h-1 bg-zinc-100 rounded-full overflow-hidden relative min-w-[28px]">
+                      <div className="flex-1 h-1 bg-zinc-200/65 rounded-full overflow-hidden relative min-w-[28px]">
                         <div
                           className={`absolute inset-y-0 left-0 ${color.aired} transition-all duration-200`}
                           style={{ width: `${trAiredPct}%` }}
@@ -310,10 +310,8 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
 
                 return (
                   <div
-                    className={`mt-2.5 rounded-lg border px-2.5 py-2 space-y-1 transition-colors ${
-                      isSelected
-                        ? 'border-zinc-300/90 bg-white'
-                        : 'border-zinc-200/75 bg-white'
+                    className={`border-y border-zinc-100 bg-zinc-50/60 space-y-1 ${
+                      isCompact ? 'mt-2.5 -mx-4 px-4 py-1.5' : 'mt-3.5 -mx-5 px-5 py-2'
                     }`}
                   >
                     {extraTracks.map(renderTrackRow)}
@@ -331,8 +329,8 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
               } ${
                 extraTracks.length > 0
                   ? isCompact
-                    ? 'mt-1.5 mb-2.5 py-2'
-                    : 'mt-2 mb-3.5 py-2.5'
+                    ? 'mb-2.5 py-2'
+                    : 'mb-3.5 py-2.5'
                   : isCompact
                   ? 'my-2.5 py-2'
                   : 'my-3.5 py-3'
