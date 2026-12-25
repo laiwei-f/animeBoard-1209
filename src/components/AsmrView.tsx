@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { packRowsByWidth, useContainerMeasure, useVirtualWindow } from '../hooks/useVirtualWindow';
 import {
   ArrowLeft,
@@ -378,7 +378,11 @@ interface AsmrWorkCardProps {
   onEdit: (item: PureAsmrItem) => void;
   onRequestDelete: (item: PureAsmrItem) => void;
   onToast: (msg: string) => void;
+  fillRow?: boolean;
 }
+
+const estimateAsmrBodyHeight = (isCompactCard: boolean, isVeryCompactCard: boolean): number =>
+  isVeryCompactCard ? 122 : isCompactCard ? 148 : 178;
 
 const AsmrWorkCard: React.FC<AsmrWorkCardProps> = ({
   item,
@@ -405,9 +409,12 @@ const AsmrWorkCard: React.FC<AsmrWorkCardProps> = ({
   onEdit,
   onRequestDelete,
   onToast,
+  fillRow = false,
 }) => {
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const [measuredBodyH, setMeasuredBodyH] = useState<number>(isCompactCard ? 108 : 134);
+  const [measuredBodyH, setMeasuredBodyH] = useState<number>(() =>
+    estimateAsmrBodyHeight(isCompactCard, isVeryCompactCard)
+  );
 
   useEffect(() => {
     const el = bodyRef.current;
@@ -469,12 +476,25 @@ const AsmrWorkCard: React.FC<AsmrWorkCardProps> = ({
 
   return (
     <article
-      style={{
-        width: `${dynamicCardWidth}px`,
-        maxWidth: '100%',
-        height: `${safeCardHeight}px`,
-      }}
-      className={`group bg-white border rounded-2xl overflow-hidden flex flex-col shrink-0 transition-[border-color,box-shadow] duration-200 shadow-xs hover:shadow-md ${
+      style={
+        fillRow
+          ? {
+              flexGrow: dynamicCardWidth,
+              flexShrink: 1,
+              flexBasis: `${dynamicCardWidth}px`,
+              minWidth: 0,
+              maxWidth: '100%',
+              height: `${safeCardHeight}px`,
+            }
+          : {
+              width: `${dynamicCardWidth}px`,
+              maxWidth: '100%',
+              height: `${safeCardHeight}px`,
+            }
+      }
+      className={`group bg-white border rounded-2xl overflow-hidden flex flex-col ${
+        fillRow ? '' : 'shrink-0'
+      } transition-[border-color,box-shadow] duration-200 shadow-xs hover:shadow-md ${
         isWorkCurrent ? 'border-violet-400 ring-1 ring-violet-200' : 'border-zinc-200/90 hover:border-zinc-400'
       }`}
     >
@@ -1201,15 +1221,20 @@ export const AsmrView: React.FC<AsmrViewProps> = React.memo(({
   ]);
 
   const asmrMeasure = useContainerMeasure(1024);
-  const packedAsmrRows = useMemo(() => {
-    const estBodyH = isCompactCard ? 96 : 120;
-    const estPreviewH = Math.max(100, safeCardHeight - estBodyH);
-    const minW = isCompactCard ? 196 : 216;
-    return packRowsByWidth(displayedItems, asmrMeasure.width, 16, (it) => {
+  const getAsmrEstimatedCardWidth = useCallback(
+    (it: PureAsmrItem) => {
+      const estBodyH = estimateAsmrBodyHeight(isCompactCard, isVeryCompactCard);
+      const estPreviewH = Math.max(100, safeCardHeight - estBodyH);
+      const minW = isCompactCard ? 196 : 216;
       const ratio = coverRatios[it.id] || 4 / 3;
       return Math.max(minW, Math.min(780, Math.round(estPreviewH * ratio)));
-    });
-  }, [displayedItems, asmrMeasure.width, safeCardHeight, isCompactCard, coverRatios]);
+    },
+    [isCompactCard, isVeryCompactCard, safeCardHeight, coverRatios]
+  );
+  const packedAsmrRows = useMemo(
+    () => packRowsByWidth(displayedItems, asmrMeasure.width, 16, getAsmrEstimatedCardWidth),
+    [displayedItems, asmrMeasure.width, getAsmrEstimatedCardWidth]
+  );
   const asmrVWin = useVirtualWindow({
     containerEl: asmrMeasure.element,
     rowCount: packedAsmrRows.length,
@@ -3348,20 +3373,28 @@ export const AsmrView: React.FC<AsmrViewProps> = React.memo(({
           className="space-y-4"
           style={{ paddingTop: `${asmrVWin.topPadding}px`, paddingBottom: `${asmrVWin.bottomPadding}px` }}
         >
-          {packedAsmrRows.slice(asmrVWin.startRow, asmrVWin.endRow + 1).map((row, offset) => (
-            <div key={asmrVWin.startRow + offset} className="flex flex-nowrap gap-4 items-stretch">
-              {row.map((item) => (
-                <AsmrWorkCard
-                  key={item.id}
-                  item={item}
-                  safeCardHeight={safeCardHeight}
-                  isCompactCard={isCompactCard}
-                  isVeryCompactCard={isVeryCompactCard}
-                  liveRatio={coverRatios[item.id]}
-                  cacheVersion={coverVersions[item.localCoverId || item.id] || 0}
-                  isWorkCurrent={activeWorkId === item.id}
-                  isWorkPlaying={activeWorkId === item.id && isPlaying}
-                  isBatchingThis={batchProgress?.workId === item.id}
+          {packedAsmrRows.slice(asmrVWin.startRow, asmrVWin.endRow + 1).map((row, offset) => {
+            const rowIndex = asmrVWin.startRow + offset;
+            const isLastRow = rowIndex === packedAsmrRows.length - 1;
+            const estRowWidth =
+              row.reduce((sum, it) => sum + getAsmrEstimatedCardWidth(it), 0) +
+              Math.max(0, row.length - 1) * 16;
+            const shouldFillRow = !isLastRow || estRowWidth >= asmrMeasure.width * 0.65;
+            return (
+              <div key={rowIndex} className="flex flex-nowrap gap-4 items-stretch w-full">
+                {row.map((item) => (
+                  <AsmrWorkCard
+                    key={item.id}
+                    item={item}
+                    safeCardHeight={safeCardHeight}
+                    isCompactCard={isCompactCard}
+                    isVeryCompactCard={isVeryCompactCard}
+                    liveRatio={coverRatios[item.id]}
+                    cacheVersion={coverVersions[item.localCoverId || item.id] || 0}
+                    isWorkCurrent={activeWorkId === item.id}
+                    isWorkPlaying={activeWorkId === item.id && isPlaying}
+                    isBatchingThis={batchProgress?.workId === item.id}
+                    fillRow={shouldFillRow}
                   vaFilters={vaFilters}
                   tagFilters={tagFilters}
                   circleFilters={circleFilters}
@@ -3397,8 +3430,9 @@ export const AsmrView: React.FC<AsmrViewProps> = React.memo(({
                   onToast={onToast}
                 />
               ))}
-            </div>
-          ))}
+                </div>
+              );
+            })}
         </div>
       )}
 
