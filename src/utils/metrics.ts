@@ -213,9 +213,7 @@ export function normalizeExtraEpisodes(item: Partial<AnimeItem>, now: Date): Nor
       const count = Math.max(1, Number(ex.count) || 1);
       const watched = Math.min(count, Math.max(0, Number(ex.watched) || 0));
       let airedCount: number;
-      if (ex.airedCount !== undefined && ex.airedCount !== null && String(ex.airedCount).trim() !== '') {
-        airedCount = Math.min(count, Math.max(0, Number(ex.airedCount) || 0));
-      } else if (airDate) {
+      if (airDate) {
         const dt = parsePartialDateForCompare(airDate);
         airedCount = dt ? (now >= dt ? count : 0) : count;
       } else {

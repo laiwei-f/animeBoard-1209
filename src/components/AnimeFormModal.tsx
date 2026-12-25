@@ -245,7 +245,6 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
           title: ex.title,
           airDate: ex.airDate,
           count: ex.count,
-          airedCount: ex.airedCount,
           watched: ex.watched,
           adaptRange: ex.adaptRange || '',
           adaptSourceId: ex.adaptSourceId || '',
@@ -510,7 +509,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
       targetEp: Math.max(1, Number(targetEp) || 1),
       extraEpisodes: isPureLit
         ? []
-        : extraEpisodes.map((ex) => ({
+        : extraEpisodes.map(({ airedCount: _ignoreAiredCount, ...ex }) => ({
             ...ex,
             airDate: normalizePartialDate(ex.airDate),
             adaptRange: (ex.adaptRange || '').trim(),
