@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ArrowDownUp, Calendar, ChevronDown, ChevronRight, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import type { VolKind, VolumeItem } from '../types';
 import { isFullDateStr, normalizePartialDate, partialDateSortKey } from '../utils/date';
-import { normalizeStartVol, normalizeVolumes, VOL_KINDS, volumeLabel } from '../utils/series';
+import { genVolumeId, normalizeStartVol, normalizeVolumes, VOL_KINDS, volumeLabel } from '../utils/series';
 import { LinkListEditor } from './ReadLinks';
 
 interface VolumeEditorProps {
@@ -59,6 +59,7 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
         nextMain.push(existingMain[i]);
       } else {
         nextMain.push({
+          id: genVolumeId(),
           kind: '正卷',
           name: '',
           intro: '',
@@ -88,7 +89,7 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
   const handleAddVolume = (kind: VolKind = '正卷') => {
     onChange([
       ...normalized,
-      { kind, name: '', intro: '', date: '', links: [], read: false, notes: [] },
+      { id: genVolumeId(), kind, name: '', intro: '', date: '', links: [], read: false, notes: [] },
     ]);
     setOpen(true);
   };

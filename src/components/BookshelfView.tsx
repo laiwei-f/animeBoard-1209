@@ -31,6 +31,56 @@ interface BookshelfViewProps {
   onToast: (msg: string) => void;
 }
 
+interface ArcKeyframe {
+  x: number;
+  y: number;
+  z: number;
+  ry: number;
+  s: number;
+  o: number;
+  zIdx: number;
+}
+
+const ARC_KEYFRAMES: ArcKeyframe[] = [
+  { x: -464, y: 82, z: -202, ry: 53, s: 0.66, o: 0.35, zIdx: 3 },  // -7
+  { x: -418, y: 65, z: -160, ry: 47, s: 0.72, o: 0.55, zIdx: 6 },  // -6
+  { x: -364, y: 49, z: -120, ry: 40, s: 0.78, o: 0.70, zIdx: 10 }, // -5
+  { x: -302, y: 34, z: -82, ry: 32, s: 0.84, o: 0.85, zIdx: 14 },  // -4
+  { x: -234, y: 20, z: -46, ry: 24, s: 0.89, o: 0.90, zIdx: 18 },  // -3
+  { x: -162, y: 8, z: -14, ry: 16, s: 0.94, o: 0.95, zIdx: 22 },   // -2
+  { x: -84, y: -2, z: 14, ry: 8, s: 0.99, o: 0.98, zIdx: 26 },     // -1
+  { x: 0, y: -10, z: 42, ry: 0, s: 1.08, o: 1.00, zIdx: 30 },      // 0
+  { x: 84, y: -2, z: 14, ry: -8, s: 0.99, o: 0.98, zIdx: 26 },     // 1
+  { x: 162, y: 8, z: -14, ry: -16, s: 0.94, o: 0.95, zIdx: 22 },   // 2
+  { x: 234, y: 20, z: -46, ry: -24, s: 0.89, o: 0.90, zIdx: 18 },  // 3
+  { x: 302, y: 34, z: -82, ry: -32, s: 0.84, o: 0.85, zIdx: 14 },  // 4
+  { x: 364, y: 49, z: -120, ry: -40, s: 0.78, o: 0.70, zIdx: 10 }, // 5
+  { x: 418, y: 65, z: -160, ry: -47, s: 0.72, o: 0.55, zIdx: 6 },  // 6
+  { x: 464, y: 82, z: -202, ry: -53, s: 0.66, o: 0.35, zIdx: 3 },  // 7
+];
+
+const MAX_ARC_RADIUS = 7;
+const SPIN_DURATION_MS = 1480;
+
+function sampleArcPose(offset: number): ArcKeyframe {
+  const clamped = Math.max(-MAX_ARC_RADIUS, Math.min(MAX_ARC_RADIUS, offset));
+  const f = clamped + MAX_ARC_RADIUS;
+  const lo = Math.floor(f);
+  const hi = Math.min(ARC_KEYFRAMES.length - 1, lo + 1);
+  const t = f - lo;
+  const a = ARC_KEYFRAMES[lo];
+  const b = ARC_KEYFRAMES[hi];
+  return {
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+    z: a.z + (b.z - a.z) * t,
+    ry: a.ry + (b.ry - a.ry) * t,
+    s: a.s + (b.s - a.s) * t,
+    o: a.o + (b.o - a.o) * t,
+    zIdx: Math.round(a.zIdx + (b.zIdx - a.zIdx) * t),
+  };
+}
+
 const ARC_SLOT_CLASSES: Record<number, string> = {
   [-7]: '[transform:translate3d(-464px,82px,-202px)_rotateY(53deg)_scale(0.66)] opacity-35 z-[3]',
   [-6]: '[transform:translate3d(-418px,65px,-160px)_rotateY(47deg)_scale(0.72)] opacity-55 z-[6]',
@@ -48,8 +98,6 @@ const ARC_SLOT_CLASSES: Record<number, string> = {
   [6]: '[transform:translate3d(418px,65px,-160px)_rotateY(-47deg)_scale(0.72)] opacity-55 z-[6]',
   [7]: '[transform:translate3d(464px,82px,-202px)_rotateY(-53deg)_scale(0.66)] opacity-35 z-[3]',
 };
-
-const MAX_ARC_RADIUS = 7;
 
 function charVerticalWeight(ch: string): number {
   return /[\u0000-\u00ff]/.test(ch) ? 0.58 : 1;
@@ -170,11 +218,12 @@ interface BookArcCardProps {
   offset: number;
   isPicked: boolean;
   isLocated: boolean;
+  isSettling: boolean;
   onPickCard: (index: number, id: string) => void;
 }
 
 const BookArcCard = React.memo<BookArcCardProps>(
-  ({ item, index, offset, isPicked, isLocated, onPickCard }) => {
+  ({ item, index, offset, isPicked, isLocated, isSettling, onPickCard }) => {
     const slotClass = ARC_SLOT_CLASSES[offset] || ARC_SLOT_CLASSES[0];
     const isCenter = offset === 0;
     const isRightHalf = offset > 0;
@@ -191,51 +240,80 @@ const BookArcCard = React.memo<BookArcCardProps>(
         title={`${item.title}${item.seriesName ? ` · ${item.seriesName}` : ''}`}
         className={`group absolute inset-0 w-full h-full [transform-style:preserve-3d] text-left transition-[transform,opacity] duration-300 ease-out will-change-transform cursor-pointer ${slotClass}`}
       >
-        {/* Shelf Ground Contact Shadow */}
+        {/* Shelf Ground Contact Shadow (fades in smoothly after spin lands) */}
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute -bottom-3.5 -inset-x-2 h-3.5 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(15,23,42,0.24)_0%,transparent_72%)] transition-opacity ${
-            isCenter ? 'opacity-100' : 'opacity-65'
+          className={`pointer-events-none absolute -bottom-3.5 -inset-x-2 h-3.5 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(15,23,42,0.24)_0%,transparent_72%)] transition-opacity duration-[950ms] ease-[cubic-bezier(0.37,0,0.63,1)] ${
+            isSettling ? 'opacity-0' : isCenter ? 'opacity-100' : 'opacity-65'
           }`}
         />
 
-        {/* Faux-3D Top Page-Edge Block (tucked neatly inside rounded shoulders) */}
+        {/* Faux-3D Top Page-Edge Block (fades in smoothly after spin lands) */}
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute -top-[6px] left-[6px] right-[6px] h-[6px] rounded-t-[4px] bg-gradient-to-b from-[#e4ded3] to-[#f7f4ec] border-t border-zinc-300/80 ${
+          className={`pointer-events-none absolute -top-[6px] left-[6px] right-[6px] h-[6px] rounded-t-[4px] bg-gradient-to-b from-[#e4ded3] to-[#f7f4ec] border-t border-zinc-300/80 transition-opacity duration-[950ms] ease-[cubic-bezier(0.37,0,0.63,1)] ${
+            isSettling ? 'opacity-0' : 'opacity-100'
+          } ${
             isRightHalf
               ? 'origin-bottom-right skew-x-[38deg] border-r'
               : 'origin-bottom-left -skew-x-[38deg] border-l'
           }`}
         />
 
-        {/* Faux-3D Side Cover Board Peek (harmonized series hue) */}
+        {/* Faux-3D Side Cover Board Peek (harmonized series hue, no GPU brightness filter) */}
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute top-[6px] bottom-[6px] w-[7px] rounded-[4px] border-t border-b border-black/10 brightness-[0.86] ${
+          className={`pointer-events-none absolute top-[6px] bottom-[6px] w-[7px] rounded-[4px] border-t border-b border-black/10 overflow-hidden transition-opacity duration-[950ms] ease-[cubic-bezier(0.37,0,0.63,1)] ${
+            isSettling ? 'opacity-0' : 'opacity-100'
+          } ${
             isRightHalf
               ? '-left-[6px] origin-top-right skew-y-[38deg] border-l'
               : '-right-[6px] origin-top-left -skew-y-[38deg] border-r'
           }`}
           style={{ backgroundColor: theme.accent }}
-        />
+        >
+          <div className="w-full h-full bg-black/15" />
+        </div>
 
-        {/* Upright Rounded Cylindrical Book Spine */}
+        {/* Dedicated GPU-composited shadow & outer ring layer (behind spine, pure opacity fade) */}
         <div
-          className={`relative w-full h-full rounded-[11px] border flex flex-col overflow-hidden transition-shadow ${
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 rounded-[11px] transition-opacity duration-[950ms] ease-[cubic-bezier(0.37,0,0.63,1)] ${
+            isSettling ? 'opacity-0' : 'opacity-100'
+          } ${
             isCenter
               ? isPicked
-                ? 'border-rose-500 ring-2 ring-rose-400/35 shadow-[0_20px_40px_-12px_rgba(244,63,94,0.34)]'
+                ? 'ring-2 ring-rose-400/35 shadow-[0_20px_40px_-12px_rgba(244,63,94,0.34)]'
                 : isLocated
-                ? 'border-indigo-600 ring-2 ring-indigo-500/30 shadow-[0_20px_40px_-12px_rgba(79,70,229,0.28)]'
-                : 'border-zinc-800/75 shadow-[0_20px_38px_-12px_rgba(15,23,42,0.28)]'
-              : 'shadow-md group-hover:brightness-[0.99]'
+                ? 'ring-2 ring-indigo-500/30 shadow-[0_20px_40px_-12px_rgba(79,70,229,0.28)]'
+                : 'shadow-[0_20px_38px_-12px_rgba(15,23,42,0.28)]'
+              : 'shadow-sm'
           }`}
+        />
+
+        {/* Upright Rounded Cylindrical Book Spine (matches SpinReelCard base so handoff is seamless) */}
+        <div
+          className="relative w-full h-full rounded-[11px] border flex flex-col overflow-hidden shadow-xs"
           style={{
             background: theme.sectionBg,
-            borderColor: isCenter ? undefined : theme.cardBorder,
+            borderColor: theme.cardBorder,
           }}
         >
+          {/* Center highlight border overlay (transparent interior, pure opacity fade) */}
+          {isCenter && (
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-0 z-30 rounded-[11px] border transition-opacity duration-[950ms] ease-[cubic-bezier(0.37,0,0.63,1)] ${
+                isSettling ? 'opacity-0' : 'opacity-100'
+              } ${
+                isPicked
+                  ? 'border-rose-500'
+                  : isLocated
+                  ? 'border-indigo-600'
+                  : 'border-zinc-800/75'
+              }`}
+            />
+          )}
           {/* Soft Cylindrical Spine Highlight & Edge Shading */}
           <div
             aria-hidden="true"
@@ -316,6 +394,92 @@ const BookArcCard = React.memo<BookArcCardProps>(
   }
 );
 
+interface SpinReelCardProps {
+  item: EnrichedAnime;
+  initialOffset: number;
+  registerRef: (el: HTMLDivElement | null) => void;
+}
+
+/**
+ * Lightweight GPU-composited book spine used solely during the 60fps random spin.
+ * Drops heavy box-shadows and CSS filters while sliding so the animation stays silky.
+ */
+const SpinReelCard = React.memo<SpinReelCardProps>(({ item, initialOffset, registerRef }) => {
+  const theme = getSeriesTheme(item.seriesName || item.title);
+  const st = getBookStatusStyle(item);
+  const tr = item.progressTracks[0];
+  const pct = tr && tr.total > 0 ? Math.min(100, Math.round((tr.watched / tr.total) * 100)) : 0;
+  const { mainCol, restCol } = useMemo(() => splitSpineTitle(item.title), [item.title]);
+  const pose = sampleArcPose(initialOffset);
+  const hidden = Math.abs(initialOffset) > MAX_ARC_RADIUS + 0.6;
+
+  return (
+    <div
+      ref={registerRef}
+      style={{
+        transform: `translate3d(${pose.x}px,${pose.y}px,${pose.z}px) rotateY(${pose.ry}deg) scale(${pose.s})`,
+        opacity: hidden ? 0 : pose.o,
+        zIndex: pose.zIdx,
+        visibility: hidden ? 'hidden' : 'visible',
+      }}
+      className="pointer-events-none absolute inset-0 w-full h-full will-change-transform"
+    >
+      <div
+        className="relative w-full h-full rounded-[11px] border flex flex-col overflow-hidden shadow-xs"
+        style={{ background: theme.sectionBg, borderColor: theme.cardBorder }}
+      >
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10 bg-[linear-gradient(90deg,rgba(15,23,42,0.05)_0%,rgba(255,255,255,0.52)_28%,rgba(255,255,255,0.1)_68%,rgba(15,23,42,0.06)_100%)]"
+        />
+        <div
+          className="relative h-8 shrink-0 px-1 flex items-center justify-center border-b border-white/40 text-white"
+          style={{ backgroundColor: theme.accent }}
+        >
+          <span className="relative z-20 font-mono-num tabular-nums text-[9px] font-semibold tracking-wider leading-none">
+            {item.groupYear !== '未指定年份' ? item.groupYear : entryKindLabel(item.entryKind).slice(0, 2)}
+          </span>
+        </div>
+        <div className="relative flex-1 min-h-0 px-1.5 py-3 flex flex-col items-center justify-between">
+          <div className="w-5 h-px shrink-0 opacity-45" style={{ backgroundColor: theme.accent }} />
+          <div className="relative z-20 flex-1 min-h-0 w-full flex items-center justify-center gap-[3px] py-1 overflow-hidden">
+            {restCol && (
+              <span className="[writing-mode:vertical-rl] text-[9.5px] sm:text-[10px] font-medium text-zinc-600/90 tracking-[0.04em] leading-tight max-h-full overflow-hidden select-none">
+                {restCol}
+              </span>
+            )}
+            <h3
+              className={`[writing-mode:vertical-rl] font-editorial font-bold tracking-[0.09em] leading-none max-h-full min-h-0 overflow-hidden whitespace-nowrap select-none ${
+                restCol ? 'text-[12.5px] sm:text-[13px] text-zinc-900' : 'text-[13.5px] sm:text-[14px] text-zinc-900'
+              }`}
+            >
+              {mainCol}
+            </h3>
+          </div>
+          <div className="w-5 h-px shrink-0 opacity-45" style={{ backgroundColor: theme.accent }} />
+        </div>
+        <div
+          className="relative shrink-0 px-1.5 pt-2 pb-2 border-t bg-white/75 flex flex-col items-center gap-0.5"
+          style={{ borderColor: theme.cardBorder }}
+        >
+          <span
+            className="relative z-20 text-[9px] font-semibold leading-none truncate max-w-full"
+            style={{ color: theme.badgeText }}
+          >
+            {st.label}
+          </span>
+          <span className="relative z-20 text-[9px] font-mono-num tabular-nums text-zinc-500 leading-none">
+            {tr ? `${tr.watched}/${tr.total}` : '0/0'}
+          </span>
+          <div className="w-full h-[3px] mt-1 bg-zinc-200/80 rounded-full overflow-hidden">
+            <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: theme.barBg }} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
 export const BookshelfView: React.FC<BookshelfViewProps> = React.memo(({
   items,
   selectedId,
@@ -331,13 +495,21 @@ export const BookshelfView: React.FC<BookshelfViewProps> = React.memo(({
 }) => {
   const [activeIndex, setActiveIndex] = useState(0);
   const [isSpinning, setIsSpinning] = useState(false);
+  const [isSettling, setIsSettling] = useState(false);
   const [pickedId, setPickedId] = useState<string>('');
   const [unwatchedOnlyPick, setUnwatchedOnlyPick] = useState(false);
   const [quoteIndex, setQuoteIndex] = useState<number>(() =>
     Math.floor(Math.random() * PHILOSOPHICAL_QUOTES.length)
   );
 
-  const spinTimersRef = useRef<number[]>([]);
+  const [spinState, setSpinState] = useState<{
+    reel: EnrichedAnime[];
+    startPos: number;
+    endPos: number;
+    chosenIdx: number;
+  } | null>(null);
+  const spinRafRef = useRef<number | null>(null);
+  const spinCardRefs = useRef<Array<HTMLDivElement | null>>([]);
   const wheelLockRef = useRef(0);
   const scrubSyncTimerRef = useRef<number | null>(null);
 
@@ -361,18 +533,41 @@ export const BookshelfView: React.FC<BookshelfViewProps> = React.memo(({
   }, [items]);
 
   const clearSpinTimers = useCallback(() => {
-    spinTimersRef.current.forEach((id) => window.clearTimeout(id));
-    spinTimersRef.current = [];
+    if (spinRafRef.current !== null) {
+      window.cancelAnimationFrame(spinRafRef.current);
+      spinRafRef.current = null;
+    }
+    setSpinState(null);
+    setIsSettling(false);
+    spinCardRefs.current = [];
   }, []);
+
+  // Commit initial opacity:0 frame reliably in WebView2 before starting the 950ms depth/shadow fade-in
+  useEffect(() => {
+    if (!isSettling) return;
+    let timerId = 0;
+    const rafId = window.requestAnimationFrame(() => {
+      timerId = window.setTimeout(() => {
+        setIsSettling(false);
+      }, 32);
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (timerId) window.clearTimeout(timerId);
+    };
+  }, [isSettling]);
 
   useEffect(() => {
     return () => {
-      clearSpinTimers();
+      if (spinRafRef.current !== null) {
+        window.cancelAnimationFrame(spinRafRef.current);
+        spinRafRef.current = null;
+      }
       if (scrubSyncTimerRef.current !== null) {
         window.clearTimeout(scrubSyncTimerRef.current);
       }
     };
-  }, [clearSpinTimers]);
+  }, []);
 
   // Clamp activeIndex if filtered list shrinks
   useEffect(() => {
@@ -489,44 +684,103 @@ export const BookshelfView: React.FC<BookshelfViewProps> = React.memo(({
       return;
     }
 
-    setIsSpinning(true);
-    setPickedId('');
-
-    const totalSteps = Math.min(16, Math.max(10, items.length + 5));
+    // Build a smooth, fixed-length visual reel that begins with the exact current resting arc
+    // and lands pixel-for-pixel on the chosen book's resting arc.
     const n = items.length;
-    const rawDiff = (chosenIdx - activeIndex + n) % n;
-    const minForwardSteps = rawDiff === 0 ? n : rawDiff;
-    const extraCycles = Math.max(0, Math.floor((totalSteps - minForwardSteps) / n));
-    const stepCount = minForwardSteps + extraCycles * n;
+    const radius = Math.min(MAX_ARC_RADIUS, Math.floor((n - 1) / 2));
+    const middleSteps = n <= 16 ? Math.max(10, n) : 14;
+    const reel: EnrichedAnime[] = [];
 
-    // Limit intermediate animation frames to ~14 steps max for 60fps even with 5000+ books
-    const visualSteps = Math.min(14, stepCount);
-    let elapsed = 0;
-
-    for (let v = 1; v <= visualSteps; v++) {
-      const progress = v / visualSteps;
-      const delay = Math.round(34 + Math.pow(progress, 2.2) * 125);
-      elapsed += delay;
-      const mappedStep = Math.round((v / visualSteps) * stepCount);
-      const idxAtStep = v === visualSteps ? chosenIdx : (activeIndex + mappedStep) % n;
-      const isFinal = v === visualSteps;
-
-      const t = window.setTimeout(() => {
-        setActiveIndex(idxAtStep);
-        if (isFinal) {
-          setIsSpinning(false);
-          pickNextQuote();
-          const picked = items[idxAtStep];
-          if (picked) {
-            setPickedId(picked.id);
-            onSelect(picked.id);
-            onToast(`转动书架选中：《${picked.title}》`);
-          }
-        }
-      }, elapsed);
-      spinTimersRef.current.push(t);
+    // Leading context around current activeIndex (-radius .. +radius)
+    for (let d = -radius; d <= radius; d++) {
+      reel.push(items[(activeIndex + d + n) % n]);
     }
+    const startPos = radius;
+
+    // Intermediate flying books between current arc tail and chosen arc head
+    if (n <= 24) {
+      let cursor = (activeIndex + radius + 1) % n;
+      for (let k = 0; k < middleSteps; k++) {
+        reel.push(items[cursor]);
+        cursor = (cursor + 1) % n;
+      }
+    } else {
+      for (let k = 0; k < middleSteps; k++) {
+        const randIdx = Math.floor(Math.random() * n);
+        reel.push(items[randIdx]);
+      }
+    }
+
+    // Trailing context centered on chosenIdx (-radius .. +radius)
+    const endPos = reel.length + radius;
+    for (let d = -radius; d <= radius; d++) {
+      reel.push(items[(chosenIdx + d + n) % n]);
+    }
+
+    spinCardRefs.current = new Array(reel.length).fill(null);
+    setPickedId('');
+    setIsSpinning(true);
+    setSpinState({ reel, startPos, endPos, chosenIdx });
   };
+
+  // Drive the spin reel continuously at display refresh rate with zero React re-renders per frame
+  useEffect(() => {
+    if (!spinState) return;
+    const { reel, startPos, endPos, chosenIdx } = spinState;
+    const startTime = performance.now();
+    const totalDist = endPos - startPos;
+
+    const frame = (now: number) => {
+      const t = Math.min(1, (now - startTime) / SPIN_DURATION_MS);
+      // Fast launch, long silky deceleration
+      const eased = 1 - Math.pow(1 - t, 3.2);
+      const currentPos = startPos + totalDist * eased;
+
+      for (let i = 0; i < reel.length; i++) {
+        const el = spinCardRefs.current[i];
+        if (!el) continue;
+        const rel = i - currentPos;
+        if (Math.abs(rel) > MAX_ARC_RADIUS + 0.65) {
+          if (el.style.visibility !== 'hidden') {
+            el.style.visibility = 'hidden';
+            el.style.opacity = '0';
+          }
+          continue;
+        }
+        const pose = sampleArcPose(rel);
+        el.style.visibility = 'visible';
+        el.style.transform = `translate3d(${pose.x.toFixed(1)}px,${pose.y.toFixed(1)}px,${pose.z.toFixed(1)}px) rotateY(${pose.ry.toFixed(2)}deg) scale(${pose.s.toFixed(3)})`;
+        el.style.opacity = pose.o.toFixed(3);
+        el.style.zIndex = String(pose.zIdx);
+      }
+
+      if (t < 1) {
+        spinRafRef.current = window.requestAnimationFrame(frame);
+        return;
+      }
+
+      spinRafRef.current = null;
+      setIsSettling(true);
+      setSpinState(null);
+      setIsSpinning(false);
+      setActiveIndex(chosenIdx);
+      pickNextQuote();
+      const picked = items[chosenIdx];
+      if (picked) {
+        setPickedId(picked.id);
+        onSelect(picked.id);
+        onToast(`转动书架选中：《${picked.title}》`);
+      }
+    };
+
+    spinRafRef.current = window.requestAnimationFrame(frame);
+    return () => {
+      if (spinRafRef.current !== null) {
+        window.cancelAnimationFrame(spinRafRef.current);
+        spinRafRef.current = null;
+      }
+    };
+  }, [spinState, items, pickNextQuote, onSelect, onToast]);
 
   // Strict O(1) 11-slot viewport virtualization regardless of whether items has 20 or 5,000 entries
   const arcSlots = useMemo(() => {
@@ -670,24 +924,36 @@ export const BookshelfView: React.FC<BookshelfViewProps> = React.memo(({
         {/* 3D Perspective Stage (Spine-Facing Arc) */}
         <div className="relative flex-1 flex items-center justify-center [perspective:1350px] pt-8 pb-10">
           <div className="relative w-[62px] sm:w-[68px] h-[284px] sm:h-[302px] [transform-style:preserve-3d]">
-            {arcSlots.map(({ item, index, offset }) => (
-              <BookArcCard
-                key={item.id}
-                item={item}
-                index={index}
-                offset={offset}
-                isPicked={item.id === pickedId}
-                isLocated={item.id === locatedId}
-                onPickCard={handlePickCard}
-              />
-            ))}
+            {spinState
+              ? spinState.reel.map((reelItem, i) => (
+                  <SpinReelCard
+                    key={`${i}-${reelItem.id}`}
+                    item={reelItem}
+                    initialOffset={i - spinState.startPos}
+                    registerRef={(el) => {
+                      spinCardRefs.current[i] = el;
+                    }}
+                  />
+                ))
+              : arcSlots.map(({ item, index, offset }) => (
+                  <BookArcCard
+                    key={item.id}
+                    item={item}
+                    index={index}
+                    offset={offset}
+                    isPicked={item.id === pickedId}
+                    isLocated={item.id === locatedId}
+                    isSettling={isSettling}
+                    onPickCard={handlePickCard}
+                  />
+                ))}
           </div>
         </div>
 
         {/* Bottom Scrubber Bar */}
         <div className="relative z-30 px-5 py-2.5 bg-white/90 border-t border-amber-200/50 flex items-center justify-between gap-4 text-xs text-zinc-500">
           <span className="font-mono-num shrink-0">
-            第 <strong className="text-zinc-900">{activeIndex + 1}</strong> / {items.length} 部
+            第 <strong className="text-zinc-900">{isSpinning ? '?' : activeIndex + 1}</strong> / {items.length} 部
           </span>
           <input
             type="range"
@@ -720,102 +986,138 @@ export const BookshelfView: React.FC<BookshelfViewProps> = React.memo(({
         </div>
       </div>
 
-      {/* Focused Spotlight Detail & Quick Actions */}
-      <div className="bg-white border border-zinc-200/90 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs">
-        <div className="flex items-start gap-3.5 min-w-0">
-          <div
-            className="w-2 self-stretch rounded-full shrink-0"
-            style={{ backgroundColor: focusedSwatch }}
-          />
-          <div className="min-w-0 space-y-1.5">
-            <div className="flex items-center flex-wrap gap-2">
-              <h3 className="font-editorial text-lg font-bold text-zinc-950 truncate">
-                {focusedItem.title}
-              </h3>
-              <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium ${focusedStatus.pillClass}`}
-              >
-                <span className={`w-1.5 h-1.5 rounded-full ${focusedStatus.dot}`} />
-                {focusedStatus.label}
-              </span>
-              {focusedItem.id === pickedId && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500 text-white text-[11px] font-medium">
-                  <Sparkles className="w-3 h-3" /> 刚才随机抽中
+      {/* Focused Spotlight Detail & Quick Actions (keeps mystery while spinning) */}
+      {isSpinning ? (
+        <div className="bg-white border border-indigo-200/80 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs min-h-[104px]">
+          <div className="flex items-start gap-3.5 min-w-0 flex-1">
+            <div className="w-2 self-stretch rounded-full shrink-0 bg-gradient-to-b from-indigo-500 via-violet-500 to-rose-500 animate-pulse" />
+            <div className="min-w-0 space-y-2 flex-1">
+              <div className="flex items-center flex-wrap gap-2">
+                <span className="font-editorial text-lg font-bold text-zinc-800 tracking-wide">
+                  下一部会是什么呢…
                 </span>
-              )}
-            </div>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-violet-200 bg-violet-50 text-violet-700 text-[11px] font-medium">
+                  <Dices className="w-3 h-3 animate-spin" />
+                  书架转动揭晓中
+                </span>
+              </div>
 
-            <div className="flex items-center flex-wrap gap-2 text-xs text-zinc-500">
-              <span>{focusedItem.seriesName || '独立作品'}</span>
-              <span>·</span>
-              <span className="inline-flex items-center gap-1 text-indigo-700 font-medium">
-                <SeriesHierarchyIcon kind={focusedItem.entryKind} size="xs" />
-                <span>{entryKindLabel(focusedItem.entryKind)}</span>
-              </span>
-              <span>·</span>
-              <span className="font-mono-num text-zinc-700">
-                {focusedTrack ? `${focusedTrack.watched}/${focusedTrack.total}${focusedTrack.unit || '集'}` : '0/0集'}
-              </span>
-              {!focusedItem.isMediaOnly && focusedItem.stockEp > 0 && (
-                <>
-                  <span>·</span>
-                  <span className="text-emerald-700 font-medium font-mono-num">囤 {focusedItem.stockEp} 集</span>
-                </>
-              )}
-            </div>
+              <div className="flex items-center flex-wrap gap-2 text-xs text-zinc-400">
+                <span className="inline-block w-16 h-3 rounded bg-zinc-100 animate-pulse" />
+                <span>·</span>
+                <span className="inline-block w-10 h-3 rounded bg-zinc-100 animate-pulse" />
+                <span>·</span>
+                <span className="font-mono-num text-zinc-400">?? / ??</span>
+              </div>
 
-            {focusedItem.storyTimelineDesc && (
-              <p className="text-xs text-zinc-600 line-clamp-2">{focusedItem.storyTimelineDesc}</p>
-            )}
+              <p className="text-xs text-zinc-400 italic">保持神秘，马上停下来揭晓结果…</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 bg-zinc-50 text-xs text-zinc-400 select-none">
+              <Sparkles className="w-3.5 h-3.5 text-violet-400 animate-pulse" />
+              等待落定…
+            </span>
           </div>
         </div>
-
-        <div className="flex items-center flex-wrap gap-2 shrink-0">
-          {focusedItem.resolvedLinks.length > 0 && (
-            <ReadLinks
-              links={focusedItem.resolvedLinks}
-              fallbackLabel={focusedItem.isMediaOnly ? '阅读' : '观看'}
-              localOpenMode={localOpenMode}
-              openerCfg={openerCfg}
-              onToast={onToast}
-              maxVisible={2}
-              onLinkSelect={() => onSelect(focusedItem.id)}
+      ) : (
+        <div className="bg-white border border-zinc-200/90 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs min-h-[104px]">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div
+              className="w-2 self-stretch rounded-full shrink-0"
+              style={{ backgroundColor: focusedSwatch }}
             />
-          )}
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex items-center flex-wrap gap-2">
+                <h3 className="font-editorial text-lg font-bold text-zinc-950 truncate">
+                  {focusedItem.title}
+                </h3>
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium ${focusedStatus.pillClass}`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${focusedStatus.dot}`} />
+                  {focusedStatus.label}
+                </span>
+                {focusedItem.id === pickedId && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500 text-white text-[11px] font-medium">
+                    <Sparkles className="w-3 h-3" /> 刚才随机抽中
+                  </span>
+                )}
+              </div>
 
-          {focusedCanPlus && (
+              <div className="flex items-center flex-wrap gap-2 text-xs text-zinc-500">
+                <span>{focusedItem.seriesName || '独立作品'}</span>
+                <span>·</span>
+                <span className="inline-flex items-center gap-1 text-indigo-700 font-medium">
+                  <SeriesHierarchyIcon kind={focusedItem.entryKind} size="xs" />
+                  <span>{entryKindLabel(focusedItem.entryKind)}</span>
+                </span>
+                <span>·</span>
+                <span className="font-mono-num text-zinc-700">
+                  {focusedTrack ? `${focusedTrack.watched}/${focusedTrack.total}${focusedTrack.unit || '集'}` : '0/0集'}
+                </span>
+                {!focusedItem.isMediaOnly && focusedItem.stockEp > 0 && (
+                  <>
+                    <span>·</span>
+                    <span className="text-emerald-700 font-medium font-mono-num">囤 {focusedItem.stockEp} 集</span>
+                  </>
+                )}
+              </div>
+
+              {focusedItem.storyTimelineDesc && (
+                <p className="text-xs text-zinc-600 line-clamp-2">{focusedItem.storyTimelineDesc}</p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center flex-wrap gap-2 shrink-0">
+            {focusedItem.resolvedLinks.length > 0 && (
+              <ReadLinks
+                links={focusedItem.resolvedLinks}
+                fallbackLabel={focusedItem.isMediaOnly ? '阅读' : '观看'}
+                localOpenMode={localOpenMode}
+                openerCfg={openerCfg}
+                onToast={onToast}
+                maxVisible={2}
+                onLinkSelect={() => onSelect(focusedItem.id)}
+              />
+            )}
+
+            {focusedCanPlus && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (focusedItem.isMediaOnly) {
+                    onPlusLit(focusedItem.id, focusedTrack.litKey || 'primary');
+                  } else {
+                    onPlusMain(focusedItem.id);
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg hover:bg-emerald-600 hover:text-white transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />1{focusedTrack.unit || '集'}
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => {
-                if (focusedItem.isMediaOnly) {
-                  onPlusLit(focusedItem.id, focusedTrack.litKey || 'primary');
-                } else {
-                  onPlusMain(focusedItem.id);
-                }
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg hover:bg-emerald-600 hover:text-white transition-colors"
+              onClick={() => (onOpenDetail ? onOpenDetail(focusedItem.id) : onSelect(focusedItem.id))}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-zinc-50 text-zinc-700 border border-zinc-200 rounded-lg hover:bg-zinc-100 transition-colors"
             >
-              <Plus className="w-3.5 h-3.5" />1{focusedTrack.unit || '集'}
+              <Eye className="w-3.5 h-3.5 text-rose-600" /> 详情
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={() => (onOpenDetail ? onOpenDetail(focusedItem.id) : onSelect(focusedItem.id))}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-zinc-50 text-zinc-700 border border-zinc-200 rounded-lg hover:bg-zinc-100 transition-colors"
-          >
-            <Eye className="w-3.5 h-3.5 text-rose-600" /> 详情
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onEdit(focusedItem)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-zinc-900 text-white rounded-lg hover:bg-zinc-800 transition-colors"
-          >
-            <Pencil className="w-3.5 h-3.5 text-sky-400" /> 编辑
-          </button>
+            <button
+              type="button"
+              onClick={() => onEdit(focusedItem)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-zinc-900 text-white rounded-lg hover:bg-zinc-800 transition-colors"
+            >
+              <Pencil className="w-3.5 h-3.5 text-sky-400" /> 编辑
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Centered Bilingual Philosophical Quote Below Curved Bookshelf & Selected Anime */}
       {(() => {

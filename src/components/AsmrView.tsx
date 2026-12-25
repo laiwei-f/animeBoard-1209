@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { packRowsByWidth, useContainerMeasure, useVirtualWindow } from '../hooks/useVirtualWindow';
 import {
   ArrowLeft,
   BookmarkPlus,
@@ -747,8 +748,6 @@ const AsmrWorkCard: React.FC<AsmrWorkCardProps> = ({
   );
 };
 
-const ASMR_PAGE_SIZE = 60;
-
 export const AsmrView: React.FC<AsmrViewProps> = React.memo(({
   items,
   globalSearchQuery = '',
@@ -812,11 +811,6 @@ export const AsmrView: React.FC<AsmrViewProps> = React.memo(({
   const tagMenuRef = useRef<HTMLDivElement | null>(null);
   const [localSearch, setLocalSearch] = useState('');
   const [sortMode, setSortMode] = useState<'updatedDesc' | 'createdDesc' | 'titleAsc'>('updatedDesc');
-  const [shownLimit, setShownLimit] = useState(ASMR_PAGE_SIZE);
-
-  useEffect(() => {
-    setShownLimit(ASMR_PAGE_SIZE);
-  }, [statusFilter, circleFilters, vaFilters, vaMatchMode, tagFilters, tagMatchMode, localSearch, globalSearchQuery, sortMode]);
   const [cardHeight, setCardHeight] = useState<number>(loadSavedAsmrCardHeight);
   const [heightMenuOpen, setHeightMenuOpen] = useState(false);
   const heightMenuRef = useRef<HTMLDivElement | null>(null);
@@ -1205,6 +1199,24 @@ export const AsmrView: React.FC<AsmrViewProps> = React.memo(({
     globalSearchQuery,
     sortMode,
   ]);
+
+  const asmrMeasure = useContainerMeasure(1024);
+  const packedAsmrRows = useMemo(() => {
+    const estBodyH = isCompactCard ? 96 : 120;
+    const estPreviewH = Math.max(100, safeCardHeight - estBodyH);
+    const minW = isCompactCard ? 196 : 216;
+    return packRowsByWidth(displayedItems, asmrMeasure.width, 16, (it) => {
+      const ratio = coverRatios[it.id] || 4 / 3;
+      return Math.max(minW, Math.min(780, Math.round(estPreviewH * ratio)));
+    });
+  }, [displayedItems, asmrMeasure.width, safeCardHeight, isCompactCard, coverRatios]);
+  const asmrVWin = useVirtualWindow({
+    containerEl: asmrMeasure.element,
+    rowCount: packedAsmrRows.length,
+    rowHeight: safeCardHeight,
+    gap: 16,
+    overscan: 2,
+  });
 
   const resetDraft = () => {
     setUrlInput('');
@@ -3331,75 +3343,63 @@ export const AsmrView: React.FC<AsmrViewProps> = React.memo(({
           )}
         </div>
       ) : (
-        <>
-          <div className="flex flex-wrap gap-4 items-stretch">
-            {displayedItems.slice(0, shownLimit).map((item) => (
-              <AsmrWorkCard
-                key={item.id}
-                item={item}
-                safeCardHeight={safeCardHeight}
-                isCompactCard={isCompactCard}
-                isVeryCompactCard={isVeryCompactCard}
-                liveRatio={coverRatios[item.id]}
-                cacheVersion={coverVersions[item.localCoverId || item.id] || 0}
-                isWorkCurrent={activeWorkId === item.id}
-                isWorkPlaying={activeWorkId === item.id && isPlaying}
-                isBatchingThis={batchProgress?.workId === item.id}
-                vaFilters={vaFilters}
-                tagFilters={tagFilters}
-                circleFilters={circleFilters}
-                localOpenMode={localOpenMode}
-                openerCfg={openerCfg}
-                onAspectRatio={recordCoverRatio}
-                onOpenDetail={(id) => setDetailWorkId(id)}
-                onToggleFavorite={(it) => {
-                  const nextFav = !isAsmrFavorited(it);
-                  onUpdateItem({
-                    ...it,
-                    favorite: nextFav,
-                    status: !nextFav && it.status === '收藏' ? '想听' : it.status,
-                    updatedAt: Date.now(),
-                  });
-                }}
-                onPlayOrToggle={(it, firstAudioTrack) => {
-                  if (firstAudioTrack) {
-                    if (activeWorkId === it.id) onTogglePlay();
-                    else onPlayTrack(it, firstAudioTrack);
-                  } else {
-                    setDetailWorkId(it.id);
-                  }
-                }}
-                onToggleVaFilter={toggleVaFilter}
-                onToggleTagFilter={toggleTagFilter}
-                onToggleCircleFilter={toggleCircleFilter}
-                onEdit={(it) => setEditingItem({ ...it })}
-                onRequestDelete={(it) => {
-                  setPendingDelete(it);
-                  setDeleteLocalWithItem(false);
-                }}
-                onToast={onToast}
-              />
-            ))}
-          </div>
-          {displayedItems.length > shownLimit && (
-            <div className="flex items-center justify-center gap-3 pt-4 pb-2">
-              <button
-                type="button"
-                onClick={() => setShownLimit((n) => n + ASMR_PAGE_SIZE)}
-                className="px-4 py-2 text-xs font-medium bg-white border border-zinc-200 rounded-lg text-zinc-700 hover:bg-zinc-50 hover:border-zinc-300 shadow-xs transition-colors"
-              >
-                加载更多（剩余 {displayedItems.length - shownLimit} 部）
-              </button>
-              <button
-                type="button"
-                onClick={() => setShownLimit(displayedItems.length)}
-                className="px-3 py-2 text-xs text-zinc-500 hover:text-zinc-900 transition-colors"
-              >
-                显示全部
-              </button>
+        <div
+          ref={asmrMeasure.ref}
+          className="space-y-4"
+          style={{ paddingTop: `${asmrVWin.topPadding}px`, paddingBottom: `${asmrVWin.bottomPadding}px` }}
+        >
+          {packedAsmrRows.slice(asmrVWin.startRow, asmrVWin.endRow + 1).map((row, offset) => (
+            <div key={asmrVWin.startRow + offset} className="flex flex-nowrap gap-4 items-stretch">
+              {row.map((item) => (
+                <AsmrWorkCard
+                  key={item.id}
+                  item={item}
+                  safeCardHeight={safeCardHeight}
+                  isCompactCard={isCompactCard}
+                  isVeryCompactCard={isVeryCompactCard}
+                  liveRatio={coverRatios[item.id]}
+                  cacheVersion={coverVersions[item.localCoverId || item.id] || 0}
+                  isWorkCurrent={activeWorkId === item.id}
+                  isWorkPlaying={activeWorkId === item.id && isPlaying}
+                  isBatchingThis={batchProgress?.workId === item.id}
+                  vaFilters={vaFilters}
+                  tagFilters={tagFilters}
+                  circleFilters={circleFilters}
+                  localOpenMode={localOpenMode}
+                  openerCfg={openerCfg}
+                  onAspectRatio={recordCoverRatio}
+                  onOpenDetail={(id) => setDetailWorkId(id)}
+                  onToggleFavorite={(it) => {
+                    const nextFav = !isAsmrFavorited(it);
+                    onUpdateItem({
+                      ...it,
+                      favorite: nextFav,
+                      status: !nextFav && it.status === '收藏' ? '想听' : it.status,
+                      updatedAt: Date.now(),
+                    });
+                  }}
+                  onPlayOrToggle={(it, firstAudioTrack) => {
+                    if (firstAudioTrack) {
+                      if (activeWorkId === it.id) onTogglePlay();
+                      else onPlayTrack(it, firstAudioTrack);
+                    } else {
+                      setDetailWorkId(it.id);
+                    }
+                  }}
+                  onToggleVaFilter={toggleVaFilter}
+                  onToggleTagFilter={toggleTagFilter}
+                  onToggleCircleFilter={toggleCircleFilter}
+                  onEdit={(it) => setEditingItem({ ...it })}
+                  onRequestDelete={(it) => {
+                    setPendingDelete(it);
+                    setDeleteLocalWithItem(false);
+                  }}
+                  onToast={onToast}
+                />
+              ))}
             </div>
-          )}
-        </>
+          ))}
+        </div>
       )}
 
       {/* ==================================================================== */}

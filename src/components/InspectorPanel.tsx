@@ -32,7 +32,13 @@ import {
   mediaFormatLabel,
   SPINOFF_RELATION_LABELS,
 } from '../utils/metrics';
-import { getVolEntries, normalizeVolumes, volumeLabel, volumeSummaryText } from '../utils/series';
+import {
+  filterPickedVolEntries,
+  getVolEntries,
+  normalizeVolumes,
+  volumeLabel,
+  volumeSummaryText,
+} from '../utils/series';
 import { LinkListEditor, ReadLinks } from './ReadLinks';
 
 export type InspectorTab = 'overview' | 'episodes' | 'info';
@@ -67,7 +73,13 @@ interface InspectorPanelProps {
     subIdx: number,
     updater: (prev: ExtraEpisodeDetail) => ExtraEpisodeDetail
   ) => void;
-  onJumpSource: (sourceId: string, sourceTitle: string, animeId?: string, focusTarget?: 'all' | 'main' | number) => void;
+  onJumpSource: (
+    sourceId: string,
+    sourceTitle: string,
+    animeId?: string,
+    extraIdx?: number | null,
+    previewScope?: 'all' | 'main'
+  ) => void;
   onLocateInBoard?: (id: string) => void;
   selectedVoiceActors?: string[];
   onFilterByVoiceActor?: (va: string) => void;
@@ -231,7 +243,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
     if (!item) return [];
     return item.extraEpisodes.filter((ex) => {
       const hasRange = Boolean((ex.adaptRange || '').trim());
-      const hasVols = Array.isArray(ex.adaptedVolumes) && ex.adaptedVolumes.length > 0;
+      const hasVols =
+        (Array.isArray(ex.adaptedVolumeIds) && ex.adaptedVolumeIds.length > 0) ||
+        (Array.isArray(ex.adaptedVolumes) && ex.adaptedVolumes.length > 0);
       const hasNotes = (Array.isArray(ex.notes) && ex.notes.length > 0) || Boolean(ex.note?.trim());
       return hasRange || hasVols || hasNotes;
     });
@@ -1107,14 +1121,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                       </span>
                     )}
                     {editingExtraObj &&
-                      (editingExtraObj.adaptRange || (editingExtraObj.adaptedVolumes?.length || 0) > 0) && (
+                      (editingExtraObj.adaptRange ||
+                        (editingExtraObj.adaptedVolumeIds?.length || 0) > 0 ||
+                        (editingExtraObj.adaptedVolumes?.length || 0) > 0) && (
                         <span className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200/80 px-1.5 py-0.5 rounded shrink-0">
                           改编：
                           {editingExtraObj.adaptRange ||
-                            getVolEntries(
-                              editingExtraObj.adaptSourceId ? sourceMap.get(editingExtraObj.adaptSourceId) : undefined
+                            filterPickedVolEntries(
+                              getVolEntries(
+                                editingExtraObj.adaptSourceId
+                                  ? sourceMap.get(editingExtraObj.adaptSourceId)
+                                  : undefined
+                              ),
+                              editingExtraObj.adaptedVolumeIds,
+                              editingExtraObj.adaptedVolumes
                             )
-                              .filter((en) => (editingExtraObj.adaptedVolumes || []).includes(en.idx))
                               .map((en) => en.label)
                               .join('、')}
                         </span>
@@ -1289,7 +1310,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                   <div className="space-y-2">
                     {item.adaptations.map((ad, idx) => {
                       const srcObj = sourceMap.get(ad.sourceId);
-                      const volEntries = getVolEntries(srcObj).filter((en) => (ad.adaptedVolumes || []).includes(en.idx));
+                      const volEntries = filterPickedVolEntries(
+                        getVolEntries(srcObj),
+                        ad.adaptedVolumeIds,
+                        ad.adaptedVolumes
+                      );
                       return (
                         <div key={idx} className="bg-amber-50/35 border border-amber-200/70 rounded-lg p-3 space-y-1.5">
                           <div className="flex items-start justify-between gap-2">
@@ -1305,7 +1330,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                             </div>
                             <button
                               type="button"
-                              onClick={() => onJumpSource(ad.sourceId, ad.sourceTitle, item.id, 'main')}
+                              onClick={() => onJumpSource(ad.sourceId, ad.sourceTitle, item.id, null, 'main')}
                               className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-amber-900 bg-white border border-amber-200 rounded hover:bg-amber-600 hover:text-white shrink-0 transition-colors"
                             >
                               定位原作 <ArrowUpRight className="w-3 h-3" />
@@ -1326,8 +1351,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                         <div className="space-y-2">
                           {extraAdaptEntries.map((ex, exListIdx) => {
                             const exSrcObj = ex.adaptSourceId ? sourceMap.get(ex.adaptSourceId) : undefined;
-                            const exVolEntries = getVolEntries(exSrcObj).filter((en) =>
-                              (ex.adaptedVolumes || []).includes(en.idx)
+                            const exVolEntries = filterPickedVolEntries(
+                              getVolEntries(exSrcObj),
+                              ex.adaptedVolumeIds,
+                              ex.adaptedVolumes
                             );
                             const exNotes =
                               Array.isArray(ex.notes) && ex.notes.length > 0

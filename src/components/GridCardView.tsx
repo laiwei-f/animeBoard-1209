@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { Check, Pencil, Plus, Sparkles } from 'lucide-react';
+import { useContainerMeasure, useVirtualWindow } from '../hooks/useVirtualWindow';
 import type { EnrichedAnime } from '../types';
 import { entryKindLabel, mediaFormatLabel } from '../utils/metrics';
 import { getSeriesSwatch } from '../utils/series';
@@ -21,7 +22,7 @@ interface GridCardViewProps {
   cardHeight: number;
 }
 
-const GRID_PAGE_SIZE = 60;
+const GRID_GAP = 16;
 
 export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
   items,
@@ -38,19 +39,35 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
   cardWidth,
   cardHeight,
 }) => {
-  const [shownLimit, setShownLimit] = useState(GRID_PAGE_SIZE);
+  const safeWidth = Math.max(180, Math.min(640, cardWidth));
+  const safeHeight = Math.max(200, Math.min(640, cardHeight));
+
+  const measure = useContainerMeasure(1024);
+  const columns = Math.max(1, Math.floor((measure.width + GRID_GAP) / (safeWidth + GRID_GAP)));
+  const totalRows = Math.ceil(items.length / columns);
+  const vWin = useVirtualWindow({
+    containerEl: measure.element,
+    rowCount: totalRows,
+    rowHeight: safeHeight,
+    gap: GRID_GAP,
+    overscan: 2,
+  });
 
   useEffect(() => {
-    const targetId = locateRequest?.id || locatedId;
+    const targetId = locateRequest?.id;
     if (!targetId) return;
     const idx = items.findIndex((it) => it.id === targetId);
-    if (idx >= shownLimit) {
-      setShownLimit(Math.max(GRID_PAGE_SIZE, idx + 12));
-    }
-  }, [locateRequest, locatedId, items, shownLimit]);
+    if (idx < 0) return;
+    const targetRow = Math.floor(idx / columns);
+    vWin.scrollToRow(targetRow, 'center');
+  }, [locateRequest, items, columns, vWin.scrollToRow]);
 
-  const visibleItems = useMemo(() => items.slice(0, shownLimit), [items, shownLimit]);
-  const hiddenCount = Math.max(0, items.length - visibleItems.length);
+  const visibleItems = useMemo(() => {
+    if (items.length === 0) return [];
+    const startIdx = vWin.startRow * columns;
+    const endIdx = Math.min(items.length, (vWin.endRow + 1) * columns);
+    return items.slice(startIdx, endIdx);
+  }, [items, vWin.startRow, vWin.endRow, columns]);
 
   const statusStyle = (
     item: EnrichedAnime
@@ -128,16 +145,14 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
   };
 
   const titleFontSize = Math.round(18 + (cardScale - 24) * 0.25);
-  const safeWidth = Math.max(180, Math.min(640, cardWidth));
-  const safeHeight = Math.max(200, Math.min(640, cardHeight));
   const isCompact = safeHeight < 265;
 
   return (
-    <div className="space-y-5">
+    <div ref={measure.ref} style={{ paddingTop: `${vWin.topPadding}px`, paddingBottom: `${vWin.bottomPadding}px` }}>
       <div
         className="grid gap-4"
         style={{
-          gridTemplateColumns: `repeat(auto-fill, minmax(min(${safeWidth}px, 100%), 1fr))`,
+          gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
         }}
       >
         {visibleItems.map((item) => {
@@ -390,29 +405,6 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
         );
       })}
       </div>
-
-      {hiddenCount > 0 && (
-        <div className="py-3 px-4 bg-white border border-zinc-200 rounded-xl flex items-center justify-center flex-wrap gap-3 text-xs text-zinc-500">
-          <span>
-            当前已渲染 <span className="font-mono-num text-zinc-800 font-medium">{visibleItems.length}</span> /{' '}
-            <span className="font-mono-num">{items.length}</span> 部作品（按需分批渲染以保持流畅）
-          </span>
-          <button
-            type="button"
-            onClick={() => setShownLimit((prev) => prev + GRID_PAGE_SIZE)}
-            className="px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-lg text-zinc-800 font-medium hover:bg-zinc-100 transition-colors"
-          >
-            加载更多 (+{Math.min(GRID_PAGE_SIZE, hiddenCount)})
-          </button>
-          <button
-            type="button"
-            onClick={() => setShownLimit(Infinity)}
-            className="px-3 py-1.5 bg-zinc-900 text-white rounded-lg font-medium hover:bg-zinc-800 transition-colors"
-          >
-            显示全部 ({items.length})
-          </button>
-        </div>
-      )}
     </div>
   );
 });

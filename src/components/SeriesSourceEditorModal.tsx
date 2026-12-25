@@ -4,6 +4,8 @@ import type { SeriesSource, VolKind, VolumeItem } from '../types';
 import { normalizeLinkList } from '../utils/links';
 import {
   assignSeriesThemes,
+  ensureVolumeIds,
+  genVolumeId,
   getSeriesTheme,
   normalizeStartVol,
   normalizeVolumes,
@@ -183,7 +185,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
       watchedByKind: { [initialKind]: 0 },
       links: [],
       note: '',
-      volumes: [{ kind: initialKind, name: '', intro: '', date: '', links: [], read: false, notes: [] }],
+      volumes: [{ id: genVolumeId(), kind: initialKind, name: '', intro: '', date: '', links: [], read: false, notes: [] }],
     };
     setDraft((prev) => [newSrc, ...prev]);
     setRevealedKindsById((prev) => ({ ...prev, [id]: [initialKind] }));
@@ -409,7 +411,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
           title: (s.title || '').trim() || '未命名原作',
           startVol: normalizeStartVol(s.startVol) > 1 ? normalizeStartVol(s.startVol) : undefined,
           links: normalizeLinkList(s).filter((l) => l.url),
-          volumes: normalizeVolumes(s.volumes),
+          volumes: ensureVolumeIds(s.volumes).volumes,
         })
       );
     onSaveSources(cleaned);

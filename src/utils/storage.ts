@@ -2,7 +2,7 @@ import type { AnimeItem, CalendarEvent, PureAsmrItem, PureMangaItem, SeriesSourc
 import { clearAllLocalCovers } from './coverStorage';
 import { addDays, formatDate } from './date';
 import { getTauriInvoke } from './links';
-import { migrateVolumesToReadFlags } from './series';
+import { migrateVolumeIdsAndRefs, migrateVolumesToReadFlags } from './series';
 
 export const STORAGE_KEY = 'anime_tracker_data_v9';
 export const LEGACY_KEYS = [
@@ -527,9 +527,10 @@ export function loadInitialStore(): TrackerStore {
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.animeList)) {
         const mig = migrateVolumesToReadFlags(Array.isArray(parsed.seriesSources) ? parsed.seriesSources : []);
+        const idMig = migrateVolumeIdsAndRefs(parsed.animeList, mig.sources);
         return {
-          animeList: parsed.animeList,
-          seriesSources: mig.sources,
+          animeList: idMig.animeList,
+          seriesSources: idMig.seriesSources,
           calendarEvents: Array.isArray(parsed.calendarEvents) ? parsed.calendarEvents : [],
           pureMangaList: Array.isArray(parsed.pureMangaList) ? parsed.pureMangaList : [],
           pureAsmrList: Array.isArray(parsed.pureAsmrList) ? parsed.pureAsmrList : [],

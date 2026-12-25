@@ -35,7 +35,13 @@ interface SeriesMindMapViewProps {
   onPlusMain: (id: string) => void;
   onPlusLit: (id: string, litKey: 'primary' | 'manga') => void;
   onOpenSeriesSourceModal: (seriesName: string) => void;
-  onJumpSource: (sourceId: string, sourceTitle: string, animeId?: string) => void;
+  onJumpSource: (
+    sourceId: string,
+    sourceTitle: string,
+    animeId?: string,
+    extraIdx?: number | null,
+    previewScope?: 'all' | 'main'
+  ) => void;
   onToast: (msg: string) => void;
 }
 

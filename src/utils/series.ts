@@ -1,4 +1,4 @@
-import type { AdaptationItem, SeriesSource, SourceType, VolKind, VolumeItem } from '../types';
+import type { AdaptationItem, AnimeItem, SeriesSource, SourceType, VolKind, VolumeItem } from '../types';
 import { normalizeLinkList } from './links';
 
 export const VOL_KINDS: VolKind[] = ['正卷', '前传', '后传', '外传', 'SP'];
@@ -211,6 +211,10 @@ export function sourceProgressVerb(t?: string): string {
 
 const normalizedVolumesCache = new WeakMap<Array<VolumeItem | string>, VolumeItem[]>();
 
+export function genVolumeId(): string {
+  return `vol-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 export function normalizeVolumes(vols?: Array<VolumeItem | string> | null): VolumeItem[] {
   if (!Array.isArray(vols)) return [];
   const cached = normalizedVolumesCache.get(vols);
@@ -219,6 +223,7 @@ export function normalizeVolumes(vols?: Array<VolumeItem | string> | null): Volu
     typeof v === 'string'
       ? { kind: '正卷' as VolKind, name: v.trim(), intro: '', date: '', links: [], read: false, notes: [] }
       : {
+          ...(typeof v?.id === 'string' && v.id.trim() ? { id: v.id.trim() } : {}),
           kind: VOL_KINDS.includes(v?.kind as VolKind) ? (v.kind as VolKind) : ('正卷' as VolKind),
           name: String(v?.name || '').trim(),
           intro: String(v?.intro || '').trim(),
@@ -232,6 +237,26 @@ export function normalizeVolumes(vols?: Array<VolumeItem | string> | null): Volu
   // Also cache self so repeated normalizeVolumes(normalizeVolumes(x)) is an instant O(1) hit
   normalizedVolumesCache.set(result, result);
   return result;
+}
+
+export function ensureVolumeIds(vols?: Array<VolumeItem | string> | null): { volumes: VolumeItem[]; changed: boolean } {
+  const normalized = normalizeVolumes(vols);
+  if (normalized.length === 0) return { volumes: normalized, changed: false };
+  const seen = new Set<string>();
+  let changed = false;
+  const volumes = normalized.map((v) => {
+    const rawId = typeof v.id === 'string' ? v.id.trim() : '';
+    if (rawId && !seen.has(rawId)) {
+      seen.add(rawId);
+      return v;
+    }
+    let nextId = genVolumeId();
+    while (seen.has(nextId)) nextId = genVolumeId();
+    seen.add(nextId);
+    changed = true;
+    return { ...v, id: nextId };
+  });
+  return { volumes, changed };
 }
 
 interface CachedSourceStats {
@@ -481,6 +506,67 @@ export function buildRangeTextFromPicked(entries: VolEntryWithIdx[]): string {
   return parts.join(', ');
 }
 
+export function isVolEntryPicked(
+  entry: VolEntryWithIdx,
+  adaptedVolumeIds?: string[],
+  adaptedVolumes?: number[]
+): boolean {
+  if (Array.isArray(adaptedVolumeIds) && adaptedVolumeIds.length > 0) {
+    return Boolean(entry.id && adaptedVolumeIds.includes(entry.id));
+  }
+  if (Array.isArray(adaptedVolumeIds) && adaptedVolumeIds.length === 0 && !adaptedVolumes?.length) {
+    return false;
+  }
+  if (Array.isArray(adaptedVolumes) && adaptedVolumes.length > 0) {
+    return adaptedVolumes.includes(entry.idx);
+  }
+  return false;
+}
+
+export function filterPickedVolEntries(
+  entries: VolEntryWithIdx[],
+  adaptedVolumeIds?: string[],
+  adaptedVolumes?: number[]
+): VolEntryWithIdx[] {
+  if (entries.length === 0) return [];
+  if (Array.isArray(adaptedVolumeIds) && adaptedVolumeIds.length > 0) {
+    const idSet = new Set(adaptedVolumeIds);
+    return entries.filter((en) => Boolean(en.id && idSet.has(en.id)));
+  }
+  if (Array.isArray(adaptedVolumeIds)) {
+    // Explicitly saved with IDs (empty means none selected)
+    return [];
+  }
+  if (Array.isArray(adaptedVolumes) && adaptedVolumes.length > 0) {
+    const idxSet = new Set(adaptedVolumes);
+    return entries.filter((en) => idxSet.has(en.idx));
+  }
+  return [];
+}
+
+export function toggleVolEntryPick(
+  entries: VolEntryWithIdx[],
+  target: VolEntryWithIdx,
+  adaptedVolumeIds?: string[],
+  adaptedVolumes?: number[]
+): { adaptedVolumeIds?: string[]; adaptedVolumes: number[] } {
+  const allHaveIds = entries.every((en) => Boolean(en.id));
+  if (allHaveIds && target.id) {
+    const currentPickedIds = filterPickedVolEntries(entries, adaptedVolumeIds, adaptedVolumes)
+      .map((en) => en.id!)
+      .filter(Boolean);
+    const has = currentPickedIds.includes(target.id);
+    const nextIds = has
+      ? currentPickedIds.filter((id) => id !== target.id)
+      : [...currentPickedIds, target.id];
+    // Clear legacy index array once IDs are authoritative so deletions never shift back to old indices
+    return { adaptedVolumeIds: nextIds, adaptedVolumes: [] };
+  }
+  const cur = adaptedVolumes || [];
+  const next = cur.includes(target.idx) ? cur.filter((x) => x !== target.idx) : [...cur, target.idx];
+  return { adaptedVolumeIds: undefined, adaptedVolumes: next };
+}
+
 export function resolveAdaptedVolIndices(
   src: SeriesSource | null | undefined,
   matchedAdaptations: AdaptationItem[]
@@ -489,6 +575,11 @@ export function resolveAdaptedVolIndices(
   if (!src || matchedAdaptations.length === 0) return result;
   const entries = getVolEntries(src);
   if (entries.length === 0) return result;
+
+  const idToIdx = new Map<string, number>();
+  entries.forEach((en) => {
+    if (en.id) idToIdx.set(en.id, en.idx);
+  });
 
   // Map (kind, displayNumberInKind) -> global entry idx
   const startVol = normalizeStartVol(src.startVol);
@@ -501,7 +592,20 @@ export function resolveAdaptedVolIndices(
   });
 
   matchedAdaptations.forEach((ad) => {
-    if (Array.isArray(ad.adaptedVolumes) && ad.adaptedVolumes.length > 0) {
+    // Prefer stable volume IDs when present; deleted IDs simply resolve to nothing instead of shifting
+    if (Array.isArray(ad.adaptedVolumeIds) && ad.adaptedVolumeIds.length > 0) {
+      ad.adaptedVolumeIds.forEach((id) => {
+        const idx = idToIdx.get(id);
+        if (idx !== undefined) result.add(idx);
+      });
+      return;
+    }
+
+    if (
+      !Array.isArray(ad.adaptedVolumeIds) &&
+      Array.isArray(ad.adaptedVolumes) &&
+      ad.adaptedVolumes.length > 0
+    ) {
       ad.adaptedVolumes.forEach((idx) => {
         if (idx >= 0 && idx < entries.length) result.add(idx);
       });
@@ -515,7 +619,15 @@ export function resolveAdaptedVolIndices(
     const segments = text.split(/[,，、;；/／]+/).map((s) => s.trim()).filter(Boolean);
     let lastKind: VolKind = '正卷';
 
-    segments.forEach((seg) => {
+    segments.forEach((rawSeg) => {
+      // Strip leading episode label prefixes like "OVA 1: " / "SP1：" / "特别篇2: "
+      // without touching valid kind prefixes like "SP: 1" or "外传: 1"
+      const seg = rawSeg
+        .replace(/^(?:OVA|OAD|特别篇|特典|番外篇?|剧场版)\s*[\d０-９]*\s*[:：]\s*/i, '')
+        .replace(/^SP\s*[\d０-９]+\s*[:：]\s*/i, '')
+        .trim();
+      if (!seg) return;
+
       let kind: VolKind = lastKind;
       if (/前传/.test(seg)) kind = '前传';
       else if (/后传/.test(seg)) kind = '后传';
@@ -577,3 +689,73 @@ export function migrateVolumesToReadFlags(sources: SeriesSource[]): { sources: S
   });
   return { sources: next, changed };
 }
+
+export function migrateVolumeIdsAndRefs(
+  animeList: AnimeItem[],
+  sources: SeriesSource[]
+): { animeList: AnimeItem[]; seriesSources: SeriesSource[]; changed: boolean } {
+  let changed = false;
+  const srcIdVolList = new Map<string, VolumeItem[]>();
+  const nextSources = sources.map((src) => {
+    if (!Array.isArray(src.volumes) || src.volumes.length === 0) return src;
+    const ensured = ensureVolumeIds(src.volumes);
+    srcIdVolList.set(src.id, ensured.volumes);
+    if (ensured.changed) {
+      changed = true;
+      return { ...src, volumes: ensured.volumes };
+    }
+    return src;
+  });
+
+  const convertLegacyRefs = (
+    srcId: string | undefined,
+    adaptedVolumeIds: string[] | undefined,
+    adaptedVolumes: number[] | undefined
+  ): { migrated: boolean; ids: string[] } | null => {
+    if (!srcId) return null;
+    if (Array.isArray(adaptedVolumeIds)) return null;
+    if (!Array.isArray(adaptedVolumes) || adaptedVolumes.length === 0) return null;
+    const vols = srcIdVolList.get(srcId);
+    if (!vols || vols.length === 0) return null;
+    const ids = Array.from(
+      new Set(
+        adaptedVolumes
+          .map((idx) => vols[idx]?.id)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+    return { migrated: true, ids };
+  };
+
+  const nextAnimeList = animeList.map((anime) => {
+    let animeChanged = false;
+    const nextAdaptations = Array.isArray(anime.adaptations)
+      ? anime.adaptations.map((ad) => {
+          const conv = convertLegacyRefs(ad.sourceId, ad.adaptedVolumeIds, ad.adaptedVolumes);
+          if (!conv) return ad;
+          animeChanged = true;
+          return { ...ad, adaptedVolumeIds: conv.ids, adaptedVolumes: [] };
+        })
+      : anime.adaptations;
+
+    const nextExtras = Array.isArray(anime.extraEpisodes)
+      ? anime.extraEpisodes.map((ex) => {
+          const conv = convertLegacyRefs(ex.adaptSourceId, ex.adaptedVolumeIds, ex.adaptedVolumes);
+          if (!conv) return ex;
+          animeChanged = true;
+          return { ...ex, adaptedVolumeIds: conv.ids, adaptedVolumes: [] };
+        })
+      : anime.extraEpisodes;
+
+    if (!animeChanged) return anime;
+    changed = true;
+    return {
+      ...anime,
+      adaptations: nextAdaptations,
+      extraEpisodes: nextExtras,
+    };
+  });
+
+  return { animeList: nextAnimeList, seriesSources: nextSources, changed };
+}
+

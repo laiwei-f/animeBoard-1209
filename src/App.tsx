@@ -107,6 +107,7 @@ import {
   addSourceVolumeNote,
   bumpSourceKindWatched,
   deleteSourceVolumeNote,
+  migrateVolumeIdsAndRefs,
   normalizeVolumes,
   parseSeriesLevels,
   toggleSourceVolumeRead,
@@ -169,7 +170,13 @@ function mergeAsmrQuickPosIntoStore(store: TrackerStore): TrackerStore {
 }
 
 export default function App() {
-  const initialStore = useMemo(() => mergeAsmrQuickPosIntoStore(loadInitialStore()), []);
+  const initialStore = useMemo(() => {
+    const merged = mergeAsmrQuickPosIntoStore(loadInitialStore());
+    const idMig = migrateVolumeIdsAndRefs(merged.animeList, merged.seriesSources || []);
+    return idMig.changed
+      ? { ...merged, animeList: idMig.animeList, seriesSources: idMig.seriesSources }
+      : merged;
+  }, []);
   const [animeList, setAnimeList] = useState<AnimeItem[]>(initialStore.animeList);
   const [seriesSources, setSeriesSources] = useState<SeriesSource[]>(initialStore.seriesSources);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>(initialStore.calendarEvents);
@@ -335,7 +342,8 @@ export default function App() {
   const [shelfOpen, setShelfOpen] = useState(false);
   const [shelfInitialDetailId, setShelfInitialDetailId] = useState<string | null>(null);
   const [shelfInitialPreviewAnimeId, setShelfInitialPreviewAnimeId] = useState<string | null>(null);
-  const [shelfInitialFocusTarget, setShelfInitialFocusTarget] = useState<'all' | 'main' | number>('all');
+  const [shelfInitialPreviewExtraIdx, setShelfInitialPreviewExtraIdx] = useState<number | null>(null);
+  const [shelfInitialPreviewScope, setShelfInitialPreviewScope] = useState<'all' | 'main'>('all');
   const [sourceEditorState, setSourceEditorState] = useState<{
     open: boolean;
     seriesScope: string | null;
@@ -528,8 +536,9 @@ export default function App() {
             (best.pureAsmrList && best.pureAsmrList.length > 0))
         ) {
           const mergedBest = mergeAsmrQuickPosIntoStore(best);
-          setAnimeList(mergedBest.animeList);
-          setSeriesSources(mergedBest.seriesSources || []);
+          const idMig = migrateVolumeIdsAndRefs(mergedBest.animeList, mergedBest.seriesSources || []);
+          setAnimeList(idMig.animeList);
+          setSeriesSources(idMig.seriesSources);
           setCalendarEvents(mergedBest.calendarEvents || []);
           setPureMangaList(Array.isArray(mergedBest.pureMangaList) ? mergedBest.pureMangaList : []);
           setPureAsmrList(Array.isArray(mergedBest.pureAsmrList) ? mergedBest.pureAsmrList : []);
@@ -1288,7 +1297,13 @@ export default function App() {
   };
 
   const handleJumpSource = useCallback(
-    (sourceId: string, sourceTitle: string, animeId?: string, focusTarget?: 'all' | 'main' | number) => {
+    (
+      sourceId: string,
+      sourceTitle: string,
+      animeId?: string,
+      extraIdx?: number | null,
+      previewScope?: 'all' | 'main'
+    ) => {
       const sources = storeSnapshotRef.current.seriesSources;
       const found =
         sources.find((s) => s.id === sourceId) ||
@@ -1296,7 +1311,8 @@ export default function App() {
         null;
       setShelfInitialDetailId(found ? found.id : null);
       setShelfInitialPreviewAnimeId(animeId || null);
-      setShelfInitialFocusTarget(focusTarget ?? 'all');
+      setShelfInitialPreviewExtraIdx(typeof extraIdx === 'number' ? extraIdx : null);
+      setShelfInitialPreviewScope(previewScope === 'main' ? 'main' : 'all');
       setShelfOpen(true);
     },
     []
@@ -1542,15 +1558,16 @@ export default function App() {
     setImportCandidate(null);
 
     if (mode === 'overwrite') {
+      const idMig = migrateVolumeIdsAndRefs(candidate.animeList, candidate.seriesSources);
       commitStore(
-        candidate.animeList,
-        candidate.seriesSources,
+        idMig.animeList,
+        idMig.seriesSources,
         candidate.calendarEvents,
         true,
         candidate.pureMangaList,
         candidate.pureAsmrList
       );
-      setSelectedId(candidate.animeList[0]?.id || '');
+      setSelectedId(idMig.animeList[0]?.id || '');
     } else {
       const aMap = new Map(animeList.map((a) => [a.id, a]));
       candidate.animeList.forEach((a) => aMap.set(a.id, a));
@@ -1558,6 +1575,7 @@ export default function App() {
       candidate.seriesSources.forEach((s) =>
         sMap.set(s.id, { ...s, volumes: normalizeVolumes(s.volumes) })
       );
+      const idMig = migrateVolumeIdsAndRefs(Array.from(aMap.values()), Array.from(sMap.values()));
       const eMap = new Map(calendarEvents.map((e) => [e.id, e]));
       candidate.calendarEvents.forEach((e) => eMap.set(e.id, e));
       const mMap = new Map(pureMangaList.map((m) => [m.id, m]));
@@ -1565,8 +1583,8 @@ export default function App() {
       const asmrMap = new Map(pureAsmrList.map((a) => [a.id, a]));
       candidate.pureAsmrList.forEach((a) => asmrMap.set(a.id, a));
       commitStore(
-        Array.from(aMap.values()),
-        Array.from(sMap.values()),
+        idMig.animeList,
+        idMig.seriesSources,
         Array.from(eMap.values()),
         true,
         Array.from(mMap.values()),
@@ -3404,13 +3422,15 @@ export default function App() {
             setShelfOpen(false);
             setShelfInitialDetailId(null);
             setShelfInitialPreviewAnimeId(null);
-            setShelfInitialFocusTarget('all');
+            setShelfInitialPreviewExtraIdx(null);
+            setShelfInitialPreviewScope('all');
           }}
           seriesSources={seriesSources}
           animeList={animeList}
           initialDetailSourceId={shelfInitialDetailId}
           initialPreviewAnimeId={shelfInitialPreviewAnimeId}
-          initialPreviewFocusTarget={shelfInitialFocusTarget}
+          initialPreviewExtraIdx={shelfInitialPreviewExtraIdx}
+          initialPreviewScope={shelfInitialPreviewScope}
           localOpenMode={localOpenMode}
           openerCfg={openerCfg}
           onPlusSourceKind={handlePlusSourceKind}

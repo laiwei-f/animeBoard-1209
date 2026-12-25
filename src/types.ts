@@ -10,6 +10,7 @@ export interface LinkItem {
 }
 
 export interface VolumeItem {
+  id?: string;
   kind: VolKind;
   name: string;
   intro: string;
@@ -48,6 +49,7 @@ export interface AdaptationItem {
   note: string;
   partIdx?: number;
   adaptedVolumes?: number[];
+  adaptedVolumeIds?: string[];
 }
 
 export interface ExtraEpisodeDetail {
@@ -64,10 +66,12 @@ export interface ExtraEpisode {
   airDate: string;
   count: number;
   airedCount?: number | string;
+  airedCountManual?: boolean;
   watched: number;
   adaptRange?: string;
   adaptSourceId?: string;
   adaptedVolumes?: number[];
+  adaptedVolumeIds?: string[];
   links?: LinkItem[];
   note?: string;
   notes?: string[];
@@ -87,6 +91,7 @@ export interface NormalizedExtraEpisode {
   adaptRange?: string;
   adaptSourceId?: string;
   adaptedVolumes?: number[];
+  adaptedVolumeIds?: string[];
   links?: LinkItem[];
   note?: string;
   notes: string[];

@@ -37,7 +37,7 @@ import type {
   VolKind,
   VolumeItem,
 } from '../types';
-import { formatDate, isFullDateStr, normalizePartialDate } from '../utils/date';
+import { formatDate, isFullDateStr, normalizePartialDate, parsePartialDateForCompare } from '../utils/date';
 import { normalizeLinkList } from '../utils/links';
 import {
   isMediaOnlyFormat,
@@ -49,11 +49,15 @@ import {
 } from '../utils/metrics';
 import {
   buildRangeTextFromPicked,
+  ensureVolumeIds,
+  filterPickedVolEntries,
   getVolEntries,
+  isVolEntryPicked,
   normalizeStartVol,
   normalizeVolumes,
   SOURCE_TYPES,
   SOURCE_UNITS,
+  toggleVolEntryPick,
   VOL_KINDS,
 } from '../utils/series';
 import { LinkListEditor } from './ReadLinks';
@@ -234,25 +238,38 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
         (it.adaptations || []).map((ad) => ({
           ...ad,
           adaptedVolumes: Array.isArray(ad.adaptedVolumes) ? ad.adaptedVolumes : [],
+          ...(Array.isArray(ad.adaptedVolumeIds) ? { adaptedVolumeIds: ad.adaptedVolumeIds } : {}),
           partIdx: Number(ad.partIdx) || 0,
         }))
       );
       setInlineSources([]);
       setExtraEpisodes(
-        normalizeExtraEpisodes(it, new Date()).map((ex) => ({
-          type: ex.type,
-          epNo: ex.epNo,
-          title: ex.title,
-          airDate: ex.airDate,
-          count: ex.count,
-          watched: ex.watched,
-          adaptRange: ex.adaptRange || '',
-          adaptSourceId: ex.adaptSourceId || '',
-          adaptedVolumes: Array.isArray(ex.adaptedVolumes) ? ex.adaptedVolumes : [],
-          links: ex.links ? ex.links.map((l) => ({ ...l })) : [],
-          notes: ex.notes ? [...ex.notes] : ex.note ? [ex.note] : [],
-          episodeDetails: ex.episodeDetails,
-        }))
+        normalizeExtraEpisodes(it, new Date()).map((ex) => {
+          const rawEx = Array.isArray(it.extraEpisodes) ? it.extraEpisodes[ex.idx] : undefined;
+          const isManual =
+            rawEx?.airedCountManual === true &&
+            rawEx.airedCount !== undefined &&
+            rawEx.airedCount !== null &&
+            String(rawEx.airedCount).trim() !== '';
+          return {
+            type: ex.type,
+            epNo: ex.epNo,
+            title: ex.title,
+            airDate: ex.airDate,
+            count: ex.count,
+            ...(isManual
+              ? { airedCount: Math.min(ex.count, Math.max(0, Number(rawEx.airedCount) || 0)), airedCountManual: true }
+              : {}),
+            watched: ex.watched,
+            adaptRange: ex.adaptRange || '',
+            adaptSourceId: ex.adaptSourceId || '',
+            adaptedVolumes: Array.isArray(ex.adaptedVolumes) ? ex.adaptedVolumes : [],
+            ...(Array.isArray(ex.adaptedVolumeIds) ? { adaptedVolumeIds: ex.adaptedVolumeIds } : {}),
+            links: ex.links ? ex.links.map((l) => ({ ...l })) : [],
+            notes: ex.notes ? [...ex.notes] : ex.note ? [ex.note] : [],
+            episodeDetails: ex.episodeDetails,
+          };
+        })
       );
       setSpecialUpdates(Array.isArray(it.specialUpdates) ? it.specialUpdates.map((sp) => ({ ...sp })) : []);
       setHiatuses(Array.isArray(it.hiatuses) ? it.hiatuses.map((h) => ({ ...h })) : []);
@@ -436,7 +453,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
         startVol: kind === '正卷' && normalizeStartVol(ins.startVol) > 1 ? normalizeStartVol(ins.startVol) : undefined,
         links: ins.links.filter((l) => l.url.trim()),
         note: ins.note.trim(),
-        volumes: normalizeVolumes(ins.volumes),
+        volumes: ensureVolumeIds(ins.volumes).volumes,
       };
       newSourcesToAdd.push(newSrc);
       addedAdaptations.push({
@@ -449,6 +466,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
         note: ins.note.trim(),
         partIdx: 0,
         adaptedVolumes: [],
+        adaptedVolumeIds: [],
       });
     });
 
@@ -509,20 +527,36 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
       targetEp: Math.max(1, Number(targetEp) || 1),
       extraEpisodes: isPureLit
         ? []
-        : extraEpisodes.map(({ airedCount: _ignoreAiredCount, ...ex }) => ({
-            ...ex,
-            airDate: normalizePartialDate(ex.airDate),
-            adaptRange: (ex.adaptRange || '').trim(),
-            adaptSourceId: (ex.adaptSourceId || '').trim(),
-            adaptedVolumes: Array.isArray(ex.adaptedVolumes)
-              ? ex.adaptedVolumes.map(Number).filter((n) => !Number.isNaN(n))
-              : [],
-            links: (ex.links || [])
-              .map((l) => ({ label: (l.label || '').trim(), url: (l.url || '').trim() }))
-              .filter((l) => l.url),
-            note: undefined,
-            notes: (ex.notes || []).map((n) => String(n || '').trim()).filter(Boolean),
-          })),
+        : extraEpisodes.map((ex) => {
+            const cleanCount = Math.max(1, Number(ex.count) || 1);
+            const hasManualAired =
+              ex.airedCountManual === true &&
+              ex.airedCount !== undefined &&
+              ex.airedCount !== null &&
+              String(ex.airedCount).trim() !== '';
+            return {
+              ...ex,
+              count: cleanCount,
+              airedCount: hasManualAired
+                ? Math.min(cleanCount, Math.max(0, Number(ex.airedCount) || 0))
+                : undefined,
+              airedCountManual: hasManualAired ? true : undefined,
+              airDate: normalizePartialDate(ex.airDate),
+              adaptRange: (ex.adaptRange || '').trim(),
+              adaptSourceId: (ex.adaptSourceId || '').trim(),
+              adaptedVolumes: Array.isArray(ex.adaptedVolumes)
+                ? ex.adaptedVolumes.map(Number).filter((n) => !Number.isNaN(n))
+                : [],
+              ...(Array.isArray(ex.adaptedVolumeIds)
+                ? { adaptedVolumeIds: ex.adaptedVolumeIds.map(String).filter(Boolean) }
+                : {}),
+              links: (ex.links || [])
+                .map((l) => ({ label: (l.label || '').trim(), url: (l.url || '').trim() }))
+                .filter((l) => l.url),
+              note: undefined,
+              notes: (ex.notes || []).map((n) => String(n || '').trim()).filter(Boolean),
+            };
+          }),
       seasonParts: partsToSave,
       specialUpdates: isPureLit || isCompleted ? [] : specialUpdates,
       hiatuses: isPureLit || isCompleted ? [] : hiatuses,
@@ -1253,6 +1287,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                             note: '',
                             partIdx: 0,
                             adaptedVolumes: [],
+                            adaptedVolumeIds: [],
                           },
                         ])
                       }
@@ -1316,6 +1351,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                                       sourceTitle: s?.title || row.sourceTitle,
                                       unit: s?.unit || row.unit,
                                       adaptedVolumes: [],
+                                      adaptedVolumeIds: [],
                                     }
                                   : row
                               )
@@ -1421,8 +1457,10 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                const picked = volEntries.filter((en) =>
-                                  (ad.adaptedVolumes || []).includes(en.idx)
+                                const picked = filterPickedVolEntries(
+                                  volEntries,
+                                  ad.adaptedVolumeIds,
+                                  ad.adaptedVolumes
                                 );
                                 const txt = buildRangeTextFromPicked(picked);
                                 if (txt) {
@@ -1438,10 +1476,14 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                           </div>
                           <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
                             {volEntries.map((en) => {
-                              const checked = (ad.adaptedVolumes || []).includes(en.idx);
+                              const checked = isVolEntryPicked(
+                                en,
+                                ad.adaptedVolumeIds,
+                                ad.adaptedVolumes
+                              );
                               return (
                                 <label
-                                  key={en.idx}
+                                  key={en.id || en.idx}
                                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] cursor-pointer ${
                                     checked
                                       ? 'bg-zinc-900 text-white border-zinc-900'
@@ -1453,13 +1495,21 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                                     className="hidden"
                                     checked={checked}
                                     onChange={() => {
-                                      const cur = ad.adaptedVolumes || [];
-                                      const next = checked
-                                        ? cur.filter((x) => x !== en.idx)
-                                        : [...cur, en.idx];
+                                      const patch = toggleVolEntryPick(
+                                        volEntries,
+                                        en,
+                                        ad.adaptedVolumeIds,
+                                        ad.adaptedVolumes
+                                      );
                                       setAdaptations((prev) =>
                                         prev.map((row, i) =>
-                                          i === idx ? { ...row, adaptedVolumes: next } : row
+                                          i === idx
+                                            ? {
+                                                ...row,
+                                                adaptedVolumes: patch.adaptedVolumes,
+                                                adaptedVolumeIds: patch.adaptedVolumeIds,
+                                              }
+                                            : row
                                         )
                                       );
                                     }}
@@ -1683,6 +1733,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                             adaptRange: '',
                             adaptSourceId: defaultSrcId,
                             adaptedVolumes: [],
+                            adaptedVolumeIds: [],
                             links: [],
                             notes: [],
                           },
@@ -1703,7 +1754,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                     ];
                     return (
                     <div key={i} className="bg-white p-2.5 rounded-lg border border-teal-200/70 space-y-2">
-                      <div className="grid grid-cols-2 sm:grid-cols-[76px_96px_1fr_168px_98px_auto] gap-2 items-center">
+                      <div className="grid grid-cols-2 sm:grid-cols-[76px_96px_1fr_168px_98px_76px] gap-2 items-center">
                         <select
                           value={ex.type}
                           onChange={(e) =>
@@ -1803,7 +1854,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                             title="总集数"
                           />
                         </div>
-                        <div className="justify-self-end inline-flex items-center gap-0.5 shrink-0">
+                        <div className="flex items-center justify-end gap-0.5 justify-self-end">
                           <button
                             type="button"
                             disabled={i === 0}
@@ -1815,7 +1866,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                                 return next;
                               })
                             }
-                            className="p-1 rounded text-zinc-400 hover:text-teal-700 hover:bg-teal-50 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-zinc-400 disabled:cursor-not-allowed transition-colors"
+                            className="p-1 text-zinc-400 hover:text-teal-700 hover:bg-teal-50 rounded disabled:opacity-25 disabled:pointer-events-none transition-colors"
                             title="上移"
                             aria-label="上移此特典"
                           >
@@ -1832,7 +1883,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                                 return next;
                               })
                             }
-                            className="p-1 rounded text-zinc-400 hover:text-teal-700 hover:bg-teal-50 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-zinc-400 disabled:cursor-not-allowed transition-colors"
+                            className="p-1 text-zinc-400 hover:text-teal-700 hover:bg-teal-50 rounded disabled:opacity-25 disabled:pointer-events-none transition-colors"
                             title="下移"
                             aria-label="下移此特典"
                           >
@@ -1841,7 +1892,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                           <button
                             type="button"
                             onClick={() => setExtraEpisodes((p) => p.filter((_, idx) => idx !== i))}
-                            className="p-1 rounded text-zinc-400 hover:text-red-600 hover:bg-red-50 transition-colors"
+                            className="p-1 text-zinc-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors"
                             title="删除此特典"
                             aria-label="删除此特典"
                           >
@@ -1849,6 +1900,86 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                           </button>
                         </div>
                       </div>
+
+                      {(() => {
+                        const cleanCnt = Math.max(1, Number(ex.count) || 1);
+                        const normAir = normalizePartialDate(ex.airDate);
+                        const dt = normAir ? parsePartialDateForCompare(normAir) : null;
+                        const autoAired = dt ? (new Date() >= dt ? cleanCnt : 0) : cleanCnt;
+                        const isManual =
+                          ex.airedCountManual === true &&
+                          ex.airedCount !== undefined &&
+                          ex.airedCount !== null &&
+                          String(ex.airedCount).trim() !== '';
+                        const effectiveAired = isManual
+                          ? Math.min(cleanCnt, Math.max(0, Number(ex.airedCount) || 0))
+                          : autoAired;
+                        return (
+                          <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 rounded-md bg-teal-50/45 border border-teal-100/90 text-[11px]">
+                            <div className="flex items-center gap-1.5 text-zinc-600">
+                              <span
+                                className={`font-medium ${
+                                  effectiveAired === 0
+                                    ? 'text-zinc-500'
+                                    : effectiveAired < cleanCnt
+                                    ? 'text-amber-700'
+                                    : 'text-teal-800'
+                                }`}
+                              >
+                                {isManual ? '手动指定' : '按日期自动'}：
+                                {effectiveAired === 0
+                                  ? '未播出'
+                                  : `已播 ${effectiveAired}/${cleanCnt} 集`}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-zinc-500">已播覆盖</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={cleanCnt}
+                                value={isManual ? String(ex.airedCount ?? '') : ''}
+                                placeholder={`自动 ${autoAired}`}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  setExtraEpisodes((p) =>
+                                    p.map((r, idx) => {
+                                      if (idx !== i) return r;
+                                      if (raw.trim() === '') {
+                                        return { ...r, airedCount: undefined, airedCountManual: undefined };
+                                      }
+                                      return {
+                                        ...r,
+                                        airedCount: Math.min(cleanCnt, Math.max(0, Number(raw) || 0)),
+                                        airedCountManual: true,
+                                      };
+                                    })
+                                  );
+                                }}
+                                className="w-16 px-1.5 py-0.5 bg-white border border-zinc-200 rounded font-mono-num text-[11px] focus:outline-none focus:border-teal-400"
+                                title="留空时自动根据播出日期判断；仅当同一条目下部分集数已播时才需要手动填写"
+                              />
+                              {isManual && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExtraEpisodes((p) =>
+                                      p.map((r, idx) =>
+                                        idx === i
+                                          ? { ...r, airedCount: undefined, airedCountManual: undefined }
+                                          : r
+                                      )
+                                    )
+                                  }
+                                  className="text-teal-800 underline hover:text-teal-950"
+                                >
+                                  恢复自动
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       <div className="space-y-1.5">
                         <div className="flex flex-col sm:flex-row sm:items-center gap-2">
@@ -1860,7 +1991,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                                 setExtraEpisodes((p) =>
                                   p.map((r, idx) =>
                                     idx === i
-                                      ? { ...r, adaptSourceId: e.target.value, adaptedVolumes: [] }
+                                      ? { ...r, adaptSourceId: e.target.value, adaptedVolumes: [], adaptedVolumeIds: [] }
                                       : r
                                   )
                                 )
@@ -1893,8 +2024,10 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const picked = exVolEntries.filter((en) =>
-                                    (ex.adaptedVolumes || []).includes(en.idx)
+                                  const picked = filterPickedVolEntries(
+                                    exVolEntries,
+                                    ex.adaptedVolumeIds,
+                                    ex.adaptedVolumes
                                   );
                                   const txt = buildRangeTextFromPicked(picked);
                                   if (txt) {
@@ -1910,10 +2043,14 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                             </div>
                             <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
                               {exVolEntries.map((en) => {
-                                const checked = (ex.adaptedVolumes || []).includes(en.idx);
+                                const checked = isVolEntryPicked(
+                                  en,
+                                  ex.adaptedVolumeIds,
+                                  ex.adaptedVolumes
+                                );
                                 return (
                                   <label
-                                    key={en.idx}
+                                    key={en.id || en.idx}
                                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] cursor-pointer ${
                                       checked
                                         ? 'bg-teal-700 text-white border-teal-700'
@@ -1925,13 +2062,21 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                                       className="hidden"
                                       checked={checked}
                                       onChange={() => {
-                                        const cur = ex.adaptedVolumes || [];
-                                        const next = checked
-                                          ? cur.filter((x) => x !== en.idx)
-                                          : [...cur, en.idx];
+                                        const patch = toggleVolEntryPick(
+                                          exVolEntries,
+                                          en,
+                                          ex.adaptedVolumeIds,
+                                          ex.adaptedVolumes
+                                        );
                                         setExtraEpisodes((p) =>
                                           p.map((r, idx) =>
-                                            idx === i ? { ...r, adaptedVolumes: next } : r
+                                            idx === i
+                                              ? {
+                                                  ...r,
+                                                  adaptedVolumes: patch.adaptedVolumes,
+                                                  adaptedVolumeIds: patch.adaptedVolumeIds,
+                                                }
+                                              : r
                                           )
                                         );
                                       }}

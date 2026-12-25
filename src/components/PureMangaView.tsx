@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { packRowsByWidth, useContainerMeasure, useVirtualWindow } from '../hooks/useVirtualWindow';
 import {
   ArrowLeft,
   BookImage,
@@ -895,8 +896,6 @@ const PureMangaCard: React.FC<PureMangaCardProps> = ({
   );
 };
 
-const MANGA_PAGE_SIZE = 60;
-
 export const PureMangaView: React.FC<PureMangaViewProps> = React.memo(({
   items,
   globalSearchQuery = '',
@@ -942,11 +941,6 @@ export const PureMangaView: React.FC<PureMangaViewProps> = React.memo(({
   const tagMenuRef = useRef<HTMLDivElement | null>(null);
   const [localSearch, setLocalSearch] = useState('');
   const [sortMode, setSortMode] = useState<'createdDesc' | 'updatedDesc' | 'titleAsc'>('createdDesc');
-  const [shownLimit, setShownLimit] = useState(MANGA_PAGE_SIZE);
-
-  useEffect(() => {
-    setShownLimit(MANGA_PAGE_SIZE);
-  }, [statusFilter, authorFilters, tagFilters, tagMatchMode, localSearch, globalSearchQuery, sortMode]);
 
   const [cardHeight, setCardHeight] = useState<number>(loadSavedCardHeight);
   const [heightMenuOpen, setHeightMenuOpen] = useState(false);
@@ -2114,6 +2108,23 @@ export const PureMangaView: React.FC<PureMangaViewProps> = React.memo(({
   const editPreviewWidth = Math.max(130, Math.min(280, Math.round(192 * (editRatio || 0.75))));
   const safeCardHeight = clampCardHeight(cardHeight);
   const isCompactCard = safeCardHeight < 345;
+  const mangaMeasure = useContainerMeasure(1024);
+  const packedMangaRows = useMemo(() => {
+    // Slightly smaller body estimate keeps row packing conservative so cards never wrap unexpectedly
+    const estBodyH = isCompactCard ? 106 : 122;
+    const estPreviewH = Math.max(120, safeCardHeight - estBodyH);
+    return packRowsByWidth(filteredItems, mangaMeasure.width, 16, (it) => {
+      const ratio = coverRatios[it.id] || it.coverAspectRatio || 0.75;
+      return Math.max(152, Math.min(820, Math.round(estPreviewH * ratio)));
+    });
+  }, [filteredItems, mangaMeasure.width, safeCardHeight, isCompactCard, coverRatios]);
+  const mangaVWin = useVirtualWindow({
+    containerEl: mangaMeasure.element,
+    rowCount: packedMangaRows.length,
+    rowHeight: safeCardHeight,
+    gap: 16,
+    overscan: 2,
+  });
 
   return (
     <div className="space-y-5 max-w-[1600px] mx-auto">
@@ -3039,69 +3050,57 @@ export const PureMangaView: React.FC<PureMangaViewProps> = React.memo(({
           )}
         </div>
       ) : (
-        <>
-          <div className="flex flex-wrap gap-4 items-stretch">
-            {filteredItems.slice(0, shownLimit).map((item) => {
-              const coverId = item.localCoverId || item.id;
-              return (
-                <PureMangaCard
-                  key={item.id}
-                  item={item}
-                  safeCardHeight={safeCardHeight}
-                  isCompactCard={isCompactCard}
-                  liveRatio={coverRatios[item.id]}
-                  cacheVersion={coverVersions[coverId] || 0}
-                  isCachedLocally={cachedCoverIds.has(coverId)}
-                  isRefreshingCover={refreshingIds.has(item.id)}
-                  isLinksMenuOpen={openLinksCardId === item.id}
-                  selectedTags={tagFilters}
-                  selectedAuthors={authorFilters}
-                  onToggleLinksMenu={(id) => setOpenLinksCardId((cur) => (cur === id ? null : id))}
-                  onAspectRatio={recordCoverRatio}
-                  onOpenLink={handleOpenLink}
-                  onToggleFavorite={(it) =>
-                    onUpdateItem({ ...it, favorite: !it.favorite, updatedAt: Date.now() })
-                  }
-                  onBumpProgress={handleBumpProgress}
-                  onFilterByTag={toggleFilterTag}
-                  onFilterByAuthor={toggleFilterAuthor}
-                  onRefreshCover={(it) => void handleRefreshItemCover(it)}
-                  onOpenQuickAddLink={(it) => {
-                    setQuickLinkTarget(it);
-                    setQuickLinkLabel('');
-                    setQuickLinkUrl('');
-                  }}
-                  onOpenEdit={(it) => {
-                    setEditRatio(coverRatios[it.id] || it.coverAspectRatio || 0.75);
-                    setEditingItem({
-                      ...it,
-                      links: sanitizeExtraLinks(it.links),
-                    });
-                  }}
-                  onRequestDelete={(it) => setPendingDelete(it)}
-                />
-              );
-            })}
-          </div>
-          {filteredItems.length > shownLimit && (
-            <div className="flex items-center justify-center gap-3 pt-4 pb-2">
-              <button
-                type="button"
-                onClick={() => setShownLimit((n) => n + MANGA_PAGE_SIZE)}
-                className="px-4 py-2 text-xs font-medium bg-white border border-zinc-200 rounded-lg text-zinc-700 hover:bg-zinc-50 hover:border-zinc-300 shadow-xs transition-colors"
-              >
-                加载更多（剩余 {filteredItems.length - shownLimit} 部）
-              </button>
-              <button
-                type="button"
-                onClick={() => setShownLimit(filteredItems.length)}
-                className="px-3 py-2 text-xs text-zinc-500 hover:text-zinc-900 transition-colors"
-              >
-                显示全部
-              </button>
+        <div
+          ref={mangaMeasure.ref}
+          className="space-y-4"
+          style={{ paddingTop: `${mangaVWin.topPadding}px`, paddingBottom: `${mangaVWin.bottomPadding}px` }}
+        >
+          {packedMangaRows.slice(mangaVWin.startRow, mangaVWin.endRow + 1).map((row, offset) => (
+            <div key={mangaVWin.startRow + offset} className="flex flex-nowrap gap-4 items-stretch">
+              {row.map((item) => {
+                const coverId = item.localCoverId || item.id;
+                return (
+                  <PureMangaCard
+                    key={item.id}
+                    item={item}
+                    safeCardHeight={safeCardHeight}
+                    isCompactCard={isCompactCard}
+                    liveRatio={coverRatios[item.id]}
+                    cacheVersion={coverVersions[coverId] || 0}
+                    isCachedLocally={cachedCoverIds.has(coverId)}
+                    isRefreshingCover={refreshingIds.has(item.id)}
+                    isLinksMenuOpen={openLinksCardId === item.id}
+                    selectedTags={tagFilters}
+                    selectedAuthors={authorFilters}
+                    onToggleLinksMenu={(id) => setOpenLinksCardId((cur) => (cur === id ? null : id))}
+                    onAspectRatio={recordCoverRatio}
+                    onOpenLink={handleOpenLink}
+                    onToggleFavorite={(it) =>
+                      onUpdateItem({ ...it, favorite: !it.favorite, updatedAt: Date.now() })
+                    }
+                    onBumpProgress={handleBumpProgress}
+                    onFilterByTag={toggleFilterTag}
+                    onFilterByAuthor={toggleFilterAuthor}
+                    onRefreshCover={(it) => void handleRefreshItemCover(it)}
+                    onOpenQuickAddLink={(it) => {
+                      setQuickLinkTarget(it);
+                      setQuickLinkLabel('');
+                      setQuickLinkUrl('');
+                    }}
+                    onOpenEdit={(it) => {
+                      setEditRatio(coverRatios[it.id] || it.coverAspectRatio || 0.75);
+                      setEditingItem({
+                        ...it,
+                        links: sanitizeExtraLinks(it.links),
+                      });
+                    }}
+                    onRequestDelete={(it) => setPendingDelete(it)}
+                  />
+                );
+              })}
             </div>
-          )}
-        </>
+          ))}
+        </div>
       )}
 
       {/* Quick-Add Extra Browsing URL Modal */}

@@ -196,6 +196,9 @@ export function normalizeAdaptations(item: Partial<AnimeItem>, sourceMap: Map<st
         adaptedVolumes: Array.isArray(ad.adaptedVolumes)
           ? ad.adaptedVolumes.map(Number).filter((n) => !Number.isNaN(n))
           : [],
+        ...(Array.isArray(ad.adaptedVolumeIds)
+          ? { adaptedVolumeIds: ad.adaptedVolumeIds.map(String).filter(Boolean) }
+          : {}),
       };
     })
     .filter((ad) => ad.sourceTitle || ad.rangeText);
@@ -213,7 +216,14 @@ export function normalizeExtraEpisodes(item: Partial<AnimeItem>, now: Date): Nor
       const count = Math.max(1, Number(ex.count) || 1);
       const watched = Math.min(count, Math.max(0, Number(ex.watched) || 0));
       let airedCount: number;
-      if (airDate) {
+      if (
+        ex.airedCountManual === true &&
+        ex.airedCount !== undefined &&
+        ex.airedCount !== null &&
+        String(ex.airedCount).trim() !== ''
+      ) {
+        airedCount = Math.min(count, Math.max(0, Number(ex.airedCount) || 0));
+      } else if (airDate) {
         const dt = parsePartialDateForCompare(airDate);
         airedCount = dt ? (now >= dt ? count : 0) : count;
       } else {
@@ -224,6 +234,9 @@ export function normalizeExtraEpisodes(item: Partial<AnimeItem>, now: Date): Nor
       const adaptedVolumes = Array.isArray(ex.adaptedVolumes)
         ? ex.adaptedVolumes.map(Number).filter((n) => !Number.isNaN(n))
         : [];
+      const adaptedVolumeIds = Array.isArray(ex.adaptedVolumeIds)
+        ? ex.adaptedVolumeIds.map(String).filter(Boolean)
+        : undefined;
       const links = Array.isArray(ex.links) ? normalizeLinkList({ links: ex.links }) : [];
       const notes: string[] = [];
       if (Array.isArray(ex.notes)) {
@@ -265,6 +278,7 @@ export function normalizeExtraEpisodes(item: Partial<AnimeItem>, now: Date): Nor
         adaptRange,
         adaptSourceId,
         adaptedVolumes,
+        ...(adaptedVolumeIds !== undefined ? { adaptedVolumeIds } : {}),
         links,
         note: legacyNote,
         notes,

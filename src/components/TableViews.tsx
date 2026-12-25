@@ -686,7 +686,7 @@ export const TableViews: React.FC<TableViewsProps> = React.memo(({
           const seriesLevels = parseSeriesLevels(sName);
 
           return (
-            <section key={sName} className="bg-white border border-zinc-200 rounded-xl overflow-hidden">
+            <section key={sName} className="bg-white border border-zinc-200 rounded-xl overflow-hidden [content-visibility:auto] [contain-intrinsic-size:auto_420px]">
               <div className="px-4 py-3 bg-zinc-50/70 border-b border-zinc-200 flex items-center justify-between flex-wrap gap-2">
                 <div className="flex items-center gap-2.5">
                   <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: swatch }} />
@@ -780,7 +780,7 @@ export const TableViews: React.FC<TableViewsProps> = React.memo(({
         })}
 
         {standaloneItems.length > 0 && (
-          <section className="bg-white border border-zinc-200 rounded-xl overflow-hidden">
+          <section className="bg-white border border-zinc-200 rounded-xl overflow-hidden [content-visibility:auto] [contain-intrinsic-size:auto_420px]">
             <div className="px-4 py-3 bg-zinc-50/70 border-b border-zinc-200 flex items-center justify-between">
               <h3 className="font-semibold text-sm text-zinc-900">独立作品（未指定系列）</h3>
               <span className="text-xs text-zinc-500 font-mono-num">{standaloneItems.length} 部</span>
@@ -820,7 +820,7 @@ export const TableViews: React.FC<TableViewsProps> = React.memo(({
         const rest = list.length - shown.length;
 
         return (
-          <section key={yearLabel} className="bg-white border border-zinc-200 rounded-xl overflow-hidden">
+          <section key={yearLabel} className="bg-white border border-zinc-200 rounded-xl overflow-hidden [content-visibility:auto] [contain-intrinsic-size:auto_420px]">
             <div className="px-4 py-2.5 bg-zinc-50/70 border-b border-zinc-200 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span className="w-1.5 h-4 rounded-full bg-indigo-500/80" />
