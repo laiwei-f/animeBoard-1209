@@ -1,5 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import JSZip from 'jszip';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignJustify,
   BookImage,
@@ -27,22 +26,49 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { AnimeFormModal, type AnimeFormInitialPreset } from './components/AnimeFormModal';
-import { AsmrMiniPlayer, type AsmrLoopMode } from './components/AsmrMiniPlayer';
-import { AsmrView } from './components/AsmrView';
-import { BookshelfView } from './components/BookshelfView';
-import { CacheCleanModal } from './components/CacheCleanModal';
-import { CalendarModal } from './components/CalendarModal';
+import type { AnimeFormInitialPreset } from './components/AnimeFormModal';
+import type { AsmrLoopMode } from './components/AsmrMiniPlayer';
 import { GridCardView } from './components/GridCardView';
 import { InspectorPanel, type InspectorTab } from './components/InspectorPanel';
-import { LocalOpenSettingsModal } from './components/LocalOpenSettingsModal';
-import { PureMangaView } from './components/PureMangaView';
-import { SeriesMindMapView } from './components/SeriesMindMapView';
-import { SeriesShelfModal } from './components/SeriesShelfModal';
-import { SeriesSourceEditorModal } from './components/SeriesSourceEditorModal';
 import { Sidebar } from './components/Sidebar';
-import { TableViews } from './components/TableViews';
 import { ConfirmDialog, WipeConfirmModal } from './components/WipeConfirmModal';
+
+const AnimeFormModal = React.lazy(() =>
+  import('./components/AnimeFormModal').then((m) => ({ default: m.AnimeFormModal }))
+);
+const AsmrMiniPlayer = React.lazy(() =>
+  import('./components/AsmrMiniPlayer').then((m) => ({ default: m.AsmrMiniPlayer }))
+);
+const AsmrView = React.lazy(() =>
+  import('./components/AsmrView').then((m) => ({ default: m.AsmrView }))
+);
+const BookshelfView = React.lazy(() =>
+  import('./components/BookshelfView').then((m) => ({ default: m.BookshelfView }))
+);
+const CacheCleanModal = React.lazy(() =>
+  import('./components/CacheCleanModal').then((m) => ({ default: m.CacheCleanModal }))
+);
+const CalendarModal = React.lazy(() =>
+  import('./components/CalendarModal').then((m) => ({ default: m.CalendarModal }))
+);
+const LocalOpenSettingsModal = React.lazy(() =>
+  import('./components/LocalOpenSettingsModal').then((m) => ({ default: m.LocalOpenSettingsModal }))
+);
+const PureMangaView = React.lazy(() =>
+  import('./components/PureMangaView').then((m) => ({ default: m.PureMangaView }))
+);
+const SeriesMindMapView = React.lazy(() =>
+  import('./components/SeriesMindMapView').then((m) => ({ default: m.SeriesMindMapView }))
+);
+const SeriesShelfModal = React.lazy(() =>
+  import('./components/SeriesShelfModal').then((m) => ({ default: m.SeriesShelfModal }))
+);
+const SeriesSourceEditorModal = React.lazy(() =>
+  import('./components/SeriesSourceEditorModal').then((m) => ({ default: m.SeriesSourceEditorModal }))
+);
+const TableViews = React.lazy(() =>
+  import('./components/TableViews').then((m) => ({ default: m.TableViews }))
+);
 import { PlayerProvider } from './context/PlayerContext';
 import type {
   AnimeItem,
@@ -170,13 +196,7 @@ function mergeAsmrQuickPosIntoStore(store: TrackerStore): TrackerStore {
 }
 
 export default function App() {
-  const initialStore = useMemo(() => {
-    const merged = mergeAsmrQuickPosIntoStore(loadInitialStore());
-    const idMig = migrateVolumeIdsAndRefs(merged.animeList, merged.seriesSources || []);
-    return idMig.changed
-      ? { ...merged, animeList: idMig.animeList, seriesSources: idMig.seriesSources }
-      : merged;
-  }, []);
+  const initialStore = useMemo(() => mergeAsmrQuickPosIntoStore(loadInitialStore()), []);
   const [animeList, setAnimeList] = useState<AnimeItem[]>(initialStore.animeList);
   const [seriesSources, setSeriesSources] = useState<SeriesSource[]>(initialStore.seriesSources);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>(initialStore.calendarEvents);
@@ -517,20 +537,46 @@ export default function App() {
         }
 
         let best: TrackerStore | null = diskStore;
-        const idbRaw = await idbGet(STORAGE_KEY);
-        if (idbRaw && typeof idbRaw === 'string') {
-          const parsedIdb = JSON.parse(idbRaw) as TrackerStore;
-          if (parsedIdb && Array.isArray(parsedIdb.animeList)) {
-            if (!best || (parsedIdb.savedAt || 0) > (best.savedAt || 0)) {
-              best = parsedIdb;
+        const localSavedAt = initialStore.savedAt || 0;
+        const currentSavedAt = Math.max(localSavedAt, diskStore?.savedAt || 0);
+
+        // In Tauri desktop with local metadata cache, immediately show diskStore before checking IDB
+        if (active && diskStore && localSavedAt === 0) {
+          const mergedDisk = mergeAsmrQuickPosIntoStore(diskStore);
+          const idMig = migrateVolumeIdsAndRefs(mergedDisk.animeList, mergedDisk.seriesSources || []);
+          setAnimeList(idMig.animeList);
+          setSeriesSources(idMig.seriesSources);
+          setCalendarEvents(mergedDisk.calendarEvents || []);
+          setPureMangaList(Array.isArray(mergedDisk.pureMangaList) ? mergedDisk.pureMangaList : []);
+          setPureAsmrList(Array.isArray(mergedDisk.pureAsmrList) ? mergedDisk.pureAsmrList : []);
+        }
+
+        // Only read & JSON.parse the full IndexedDB blob when its lightweight _meta timestamp is newer (or missing)
+        let shouldReadFullIdb = true;
+        if (currentSavedAt > 0) {
+          const idbMetaRaw = await idbGet(`${STORAGE_KEY}_meta`);
+          if (idbMetaRaw !== null) {
+            const idbMetaSavedAt = Number(idbMetaRaw) || 0;
+            shouldReadFullIdb = idbMetaSavedAt > currentSavedAt;
+          }
+        }
+        if (shouldReadFullIdb) {
+          const idbRaw = await idbGet(STORAGE_KEY);
+          if (idbRaw && typeof idbRaw === 'string') {
+            const parsedIdb = JSON.parse(idbRaw) as TrackerStore;
+            if (parsedIdb && Array.isArray(parsedIdb.animeList)) {
+              void idbPut(`${STORAGE_KEY}_meta`, String(parsedIdb.savedAt || 0));
+              if (!best || (parsedIdb.savedAt || 0) > (best.savedAt || 0)) {
+                best = parsedIdb;
+              }
             }
           }
         }
-        const localSavedAt = initialStore.savedAt || 0;
         if (
           active &&
           best &&
           (best.savedAt || 0) > localSavedAt &&
+          !(diskStore && localSavedAt === 0 && best === diskStore) &&
           (best.animeList.length > 0 ||
             (best.pureMangaList && best.pureMangaList.length > 0) ||
             (best.pureAsmrList && best.pureAsmrList.length > 0))
@@ -1400,6 +1446,7 @@ export default function App() {
       const dateStr = formatDate(new Date());
       const { jsonText, sanitizedPureManga, sanitizedPureAsmr } = await buildBackupPayload();
 
+      const { default: JSZip } = await import('jszip');
       const zip = new JSZip();
       zip.file(`追番养肥看板备份_${dateStr}.json`, jsonText);
 
@@ -1459,6 +1506,7 @@ export default function App() {
     const isZipFile = /\.zip$/i.test(file.name) || file.type.includes('zip');
     if (isZipFile) {
       try {
+        const { default: JSZip } = await import('jszip');
         const zip = await JSZip.loadAsync(file);
         const entries = Object.values(zip.files).filter(
           (entry) => !entry.dir && !entry.name.startsWith('__MACOSX/')
@@ -3100,6 +3148,13 @@ export default function App() {
 
         {/* Scrollable Content Stage */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+          <Suspense
+            fallback={
+              <div className="h-full min-h-[240px] flex items-center justify-center text-xs text-zinc-400">
+                视图加载中...
+              </div>
+            }
+          >
           {viewMode === 'manga' ? (
             <PureMangaView
               items={pureMangaList}
@@ -3222,6 +3277,7 @@ export default function App() {
               onToast={showToast}
             />
           )}
+          </Suspense>
         </div>
 
         {/* Hidden Global ASMR Audio Element (keeps playing across tabs) */}
@@ -3292,32 +3348,34 @@ export default function App() {
 
         {/* Persistent Bottom ASMR Mini-Player */}
         {activeAsmrWork && activeAsmrTrack && (
-          <AsmrMiniPlayer
-            work={activeAsmrWork}
-            track={activeAsmrTrack}
-            trackIndex={Math.max(0, activeAsmrTrackIdx)}
-            totalAudioTracks={activeAsmrAudioTracks.length}
-            isPlaying={asmrPlaying}
-            isLoading={asmrLoading}
-            volume={asmrVolume}
-            muted={asmrMuted}
-            playbackRate={asmrPlaybackRate}
-            loopMode={asmrLoopMode}
-            sleepStopAfterTrack={asmrSleepStopAfterTrack}
-            cues={asmrCues}
-            subtitleTitle={asmrSubtitleTitle}
-            onTogglePlay={handleToggleAsmrPlay}
-            onPrevTrack={handlePrevAsmrTrack}
-            onNextTrack={handleNextAsmrTrack}
-            onSeek={handleSeekAsmr}
-            onChangeVolume={handleChangeAsmrVolume}
-            onToggleMute={handleToggleAsmrMute}
-            onChangeRate={handleChangeAsmrRate}
-            onCycleLoopMode={handleCycleAsmrLoopMode}
-            onSetSleepTimer={handleSetAsmrSleepTimer}
-            onOpenWorkDetail={handleOpenAsmrWorkDetailFromPlayer}
-            onClosePlayer={handleCloseAsmrPlayer}
-          />
+          <Suspense fallback={null}>
+            <AsmrMiniPlayer
+              work={activeAsmrWork}
+              track={activeAsmrTrack}
+              trackIndex={Math.max(0, activeAsmrTrackIdx)}
+              totalAudioTracks={activeAsmrAudioTracks.length}
+              isPlaying={asmrPlaying}
+              isLoading={asmrLoading}
+              volume={asmrVolume}
+              muted={asmrMuted}
+              playbackRate={asmrPlaybackRate}
+              loopMode={asmrLoopMode}
+              sleepStopAfterTrack={asmrSleepStopAfterTrack}
+              cues={asmrCues}
+              subtitleTitle={asmrSubtitleTitle}
+              onTogglePlay={handleToggleAsmrPlay}
+              onPrevTrack={handlePrevAsmrTrack}
+              onNextTrack={handleNextAsmrTrack}
+              onSeek={handleSeekAsmr}
+              onChangeVolume={handleChangeAsmrVolume}
+              onToggleMute={handleToggleAsmrMute}
+              onChangeRate={handleChangeAsmrRate}
+              onCycleLoopMode={handleCycleAsmrLoopMode}
+              onSetSleepTimer={handleSetAsmrSleepTimer}
+              onOpenWorkDetail={handleOpenAsmrWorkDetailFromPlayer}
+              onClosePlayer={handleCloseAsmrPlayer}
+            />
+          </Suspense>
         )}
       </main>
 
@@ -3402,7 +3460,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Modals (conditionally mounted when open to avoid idle hook/memo work) */}
+      {/* Modals (conditionally mounted & lazy-loaded when open to minimize startup bundle & idle work) */}
+      <Suspense fallback={null}>
       {formPreset && (
         <AnimeFormModal
           open={true}
@@ -3530,6 +3589,7 @@ export default function App() {
           onToast={showToast}
         />
       )}
+      </Suspense>
 
       {wipeOpen && (
         <WipeConfirmModal

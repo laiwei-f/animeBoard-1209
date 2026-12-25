@@ -610,12 +610,14 @@ export function writeStoreNow(payload: TrackerStore, onQuotaWarning?: () => void
     return;
   }
   const invoke = getTauriInvoke();
+  const savedAtStr = String(full.savedAt || 0);
   if (invoke) {
     try {
       localStorage.setItem(`${STORAGE_KEY}_meta`, JSON.stringify({ savedAt: full.savedAt, inDisk: true }));
     } catch {
       // ignore
     }
+    void idbPut(`${STORAGE_KEY}_meta`, savedAtStr);
     void idbPut(STORAGE_KEY, json);
     void invoke('cmd_save_data', { json }).catch(() => {});
     return;
@@ -630,6 +632,7 @@ export function writeStoreNow(payload: TrackerStore, onQuotaWarning?: () => void
     }
     onQuotaWarning?.();
   }
+  void idbPut(`${STORAGE_KEY}_meta`, savedAtStr);
   void idbPut(STORAGE_KEY, json);
 }
 
