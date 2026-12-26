@@ -440,6 +440,15 @@ export function getExtraTrackPalette(extraType?: string): ExtraTrackPalette {
       btnSoft: 'bg-sky-50 hover:bg-sky-600 text-sky-700 hover:text-white',
     };
   }
+  if (extraType === 'OAD') {
+    return {
+      text: 'text-[#ab4971]',
+      bar: 'bg-[#c45d87]',
+      aired: 'bg-[#c45d87]/15',
+      btnSolid: 'bg-[#c45d87] hover:bg-[#a9486f] text-white',
+      btnSoft: 'bg-[#c45d87]/10 hover:bg-[#c45d87] text-[#a9486f] hover:text-white',
+    };
+  }
   return {
     text: 'text-[#a65f3d]',
     bar: 'bg-[#b86f4c]',
