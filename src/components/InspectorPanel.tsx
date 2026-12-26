@@ -1053,6 +1053,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                 />
 
                 <LinkListEditor
+                  compact
                   scopeKey={
                     editingMainInfo
                       ? `${item.id}-main-${editingMainInfo.epNo}`

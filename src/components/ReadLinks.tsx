@@ -325,6 +325,7 @@ interface LinkListEditorProps {
   title?: string;
   onOpenLink?: (url: string) => void;
   scopeKey?: string;
+  compact?: boolean;
 }
 
 const linksSignature = (arr: LinkItem[]) =>
@@ -340,6 +341,7 @@ export const LinkListEditor: React.FC<LinkListEditorProps> = ({
   title = '阅读 / 观看地址（支持网页与本地路径）',
   onOpenLink,
   scopeKey,
+  compact = false,
 }) => {
   const [draftLinks, setDraftLinks] = useState<LinkItem[]>(links);
   const lastEmittedSigRef = useRef<string>(linksSignature(links));
@@ -401,67 +403,142 @@ export const LinkListEditor: React.FC<LinkListEditorProps> = ({
         </button>
       </div>
       {draftLinks.length > 0 && (
-        <div className="space-y-1.5">
+        <div className={compact ? 'space-y-2' : 'space-y-1.5'}>
           {draftLinks.map((l, idx) => {
             const local = isLocalPath(l.url);
+            const hasUrl = Boolean(l.url.trim());
+            const badgeClass = `text-[10.5px] font-medium px-1.5 py-0.5 rounded shrink-0 ${
+              !hasUrl
+                ? 'bg-zinc-100 text-zinc-400'
+                : local
+                ? 'bg-amber-50 text-amber-800 border border-amber-200/80'
+                : 'bg-sky-50/70 text-sky-700 border border-sky-200/70'
+            }`;
+            const badgeText = hasUrl ? (local ? '本地' : '网页') : '待填';
+            const showReorder = draftLinks.length > 1;
+
+            if (compact) {
+              return (
+                <div
+                  key={idx}
+                  className="rounded-lg border border-zinc-200/90 bg-white p-2 space-y-1.5 transition-colors focus-within:border-zinc-400/80"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span className={badgeClass}>{badgeText}</span>
+                    <LinkLabelInput
+                      value={l.label}
+                      onCommit={(val) => updateRow(idx, { label: val })}
+                      placeholder="名称（可选）"
+                      className="flex-1 min-w-0 px-2 py-1 text-xs bg-transparent border border-transparent hover:border-zinc-200 focus:border-zinc-300 focus:bg-zinc-50/60 rounded-md focus:outline-none text-zinc-800 placeholder:text-zinc-400 transition-colors"
+                    />
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {onOpenLink && hasUrl && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenLink(l.url.trim())}
+                          className="p-1 text-sky-600 hover:text-sky-800 hover:bg-sky-50 rounded transition-colors"
+                          title={`打开：${l.url.trim()}`}
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {showReorder && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => moveRow(idx, -1)}
+                            disabled={idx === 0}
+                            className="p-1 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded disabled:opacity-25 transition-colors"
+                            title="上移"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => moveRow(idx, 1)}
+                            disabled={idx === draftLinks.length - 1}
+                            className="p-1 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded disabled:opacity-25 transition-colors"
+                            title="下移"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => removeRow(idx)}
+                        className="p-1 text-zinc-300 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
+                        title="删除"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    value={l.url}
+                    title={l.url || undefined}
+                    onChange={(e) => updateRow(idx, { url: e.target.value })}
+                    placeholder="https://… 或 D:\书库\01.epub"
+                    className="w-full px-2.5 py-1.5 text-xs bg-zinc-50/75 focus:bg-white border border-zinc-200/80 rounded-md focus:outline-none focus:border-zinc-400 text-zinc-700 placeholder:text-zinc-400 transition-colors"
+                  />
+                </div>
+              );
+            }
+
             return (
               <div key={idx} className="flex items-center gap-1.5">
-                <span
-                  className={`text-[11px] font-medium px-1.5 py-0.5 rounded shrink-0 ${
-                    !l.url
-                      ? 'bg-zinc-100 text-zinc-400'
-                      : local
-                      ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                      : 'bg-zinc-100 text-zinc-700 border border-zinc-200'
-                  }`}
-                >
-                  {l.url ? (local ? '本地' : '网页') : '—'}
-                </span>
+                <span className={badgeClass}>{badgeText}</span>
                 <LinkLabelInput
                   value={l.label}
                   onCommit={(val) => updateRow(idx, { label: val })}
                   placeholder="名称(可选)"
-                  className="w-24 px-2 py-1 text-xs bg-white border border-zinc-200 rounded-md focus:outline-none focus:border-zinc-400"
+                  className="w-28 shrink-0 px-2 py-1 text-xs bg-white border border-zinc-200 rounded-md focus:outline-none focus:border-zinc-400"
                 />
                 <input
                   type="text"
                   value={l.url}
+                  title={l.url || undefined}
                   onChange={(e) => updateRow(idx, { url: e.target.value })}
                   placeholder="https://… 或 D:\书库\01.epub"
                   className="flex-1 min-w-0 px-2 py-1 text-xs bg-white border border-zinc-200 rounded-md focus:outline-none focus:border-zinc-400"
                 />
-                {onOpenLink && l.url.trim() && (
+                {onOpenLink && hasUrl && (
                   <button
                     type="button"
                     onClick={() => onOpenLink(l.url.trim())}
                     className="p-1 text-sky-600 hover:text-sky-800 hover:bg-sky-50 rounded transition-colors shrink-0"
-                    title="打开链接"
+                    title={`打开：${l.url.trim()}`}
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => moveRow(idx, -1)}
-                  disabled={idx === 0}
-                  className="p-1 text-zinc-400 hover:text-zinc-700 disabled:opacity-30"
-                  title="上移"
-                >
-                  <ArrowUp className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => moveRow(idx, 1)}
-                  disabled={idx === draftLinks.length - 1}
-                  className="p-1 text-zinc-400 hover:text-zinc-700 disabled:opacity-30"
-                  title="下移"
-                >
-                  <ArrowDown className="w-3.5 h-3.5" />
-                </button>
+                {showReorder && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => moveRow(idx, -1)}
+                      disabled={idx === 0}
+                      className="p-1 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded disabled:opacity-30 transition-colors"
+                      title="上移"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => moveRow(idx, 1)}
+                      disabled={idx === draftLinks.length - 1}
+                      className="p-1 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded disabled:opacity-30 transition-colors"
+                      title="下移"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => removeRow(idx)}
-                  className="p-1 text-zinc-400 hover:text-red-600"
+                  className="p-1 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
                   title="删除"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
