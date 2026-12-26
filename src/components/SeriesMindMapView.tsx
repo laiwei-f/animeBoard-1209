@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { useInAppPlayer } from '../context/PlayerContext';
 import type { EnrichedAnime, EntryKind, OpenerConfig, SeriesSource } from '../types';
-import { entryKindLabel, mediaFormatLabel } from '../utils/metrics';
+import { entryKindLabel, getExtraTrackPalette, mediaFormatLabel } from '../utils/metrics';
 import { getSeriesTheme, parseSeriesLevels, srcTotalCount, srcTotalWatched } from '../utils/series';
 import { isLocalPath, openExternalOrLocalLink } from '../utils/links';
 import { SeriesHierarchyIcon } from './SeriesHierarchyIcon';
@@ -872,13 +872,7 @@ export const SeriesMindMapView: React.FC<SeriesMindMapViewProps> = React.memo(({
               {extraTracks.map((etr) => {
                 const etrPct = etr.total > 0 ? Math.min(100, Math.round((etr.watched / etr.total) * 100)) : 0;
                 const etrAiredPct = etr.total > 0 ? Math.min(100, Math.round((etr.aired / etr.total) * 100)) : 0;
-                const tType = etr.extraType || etr.key;
-                const color =
-                  tType === 'SP'
-                    ? { text: 'text-violet-700', bar: 'bg-violet-600', aired: 'bg-violet-200' }
-                    : tType === '特别篇'
-                    ? { text: 'text-sky-700', bar: 'bg-sky-600', aired: 'bg-sky-200' }
-                    : { text: 'text-teal-700', bar: 'bg-teal-600', aired: 'bg-teal-200' };
+                const color = getExtraTrackPalette(etr.extraType || etr.key);
                 return (
                   <div key={etr.key} className="flex items-center gap-1.5 text-[10px] leading-none">
                     <span

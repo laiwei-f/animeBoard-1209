@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AnimeItem, OpenerConfig, SeriesSource, VolKind } from '../types';
+import { formatVolumeDateGap } from '../utils/date';
 import { normalizeLinkList } from '../utils/links';
 import {
   assignSeriesThemes,
@@ -1233,6 +1234,11 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                                     const isAdaptedByExtra = extraLabelsForVol.length > 0;
                                     const isAdaptedByPreview = isAdaptedByMain || isAdaptedByExtra;
                                     const useTealHighlight = isAdaptedByExtra && !isAdaptedByMain;
+                                    const prevVolDate = idxInKind > 0 ? list[idxInKind - 1]?.date : '';
+                                    const gapInfo =
+                                      idxInKind > 0 && v.date && prevVolDate
+                                        ? formatVolumeDateGap(prevVolDate, v.date)
+                                        : null;
 
                                     return (
                                       <div
@@ -1287,8 +1293,16 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                                               {v.name || '未命名'}
                                             </span>
                                             {v.date && (
-                                              <span className="ml-2 text-[11px] font-mono-num text-zinc-400">
+                                              <span className="ml-2 text-[11px] font-mono-num text-zinc-400 whitespace-nowrap">
                                                 {v.date}
+                                              </span>
+                                            )}
+                                            {gapInfo && (
+                                              <span
+                                                title={gapInfo.title}
+                                                className="ml-1.5 inline-block text-[10px] font-mono-num text-zinc-500 bg-white/75 border border-zinc-200/80 px-1.5 py-0.5 rounded leading-none align-middle whitespace-nowrap"
+                                              >
+                                                {gapInfo.text}
                                               </span>
                                             )}
                                           </div>

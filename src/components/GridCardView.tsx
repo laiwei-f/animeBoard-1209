@@ -2,7 +2,7 @@ import React, { useEffect, useMemo } from 'react';
 import { Check, Pencil, Plus, Sparkles } from 'lucide-react';
 import { useContainerMeasure, useVirtualWindow } from '../hooks/useVirtualWindow';
 import type { EnrichedAnime } from '../types';
-import { entryKindLabel, mediaFormatLabel } from '../utils/metrics';
+import { entryKindLabel, getExtraTrackPalette, mediaFormatLabel } from '../utils/metrics';
 import { getSeriesSwatch } from '../utils/series';
 import { SeriesHierarchyIcon } from './SeriesHierarchyIcon';
 
@@ -271,13 +271,7 @@ export const GridCardView: React.FC<GridCardViewProps> = React.memo(({
                 const renderTrackRow = (tr: (typeof extraTracks)[number]) => {
                   const trPct = tr.total > 0 ? Math.min(100, Math.round((tr.watched / tr.total) * 100)) : 0;
                   const trAiredPct = tr.total > 0 ? Math.min(100, Math.round((tr.aired / tr.total) * 100)) : 0;
-                  const tType = tr.extraType || tr.key;
-                  const color =
-                    tType === 'SP'
-                      ? { text: 'text-violet-700/85', bar: 'bg-violet-600', aired: 'bg-violet-200/85' }
-                      : tType === '特别篇'
-                      ? { text: 'text-sky-700/85', bar: 'bg-sky-600', aired: 'bg-sky-200/85' }
-                      : { text: 'text-teal-700/85', bar: 'bg-teal-600', aired: 'bg-teal-200/85' };
+                  const color = getExtraTrackPalette(tr.extraType || tr.key);
                   const isUnaired = tr.aired === 0;
                   return (
                     <div key={tr.key} className="flex items-center gap-2 text-[10.5px] leading-tight">

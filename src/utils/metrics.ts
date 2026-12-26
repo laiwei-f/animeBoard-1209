@@ -413,6 +413,42 @@ export function buildProgressTracks(
   return tracks;
 }
 
+export interface ExtraTrackPalette {
+  text: string;
+  bar: string;
+  aired: string;
+  btnSolid: string;
+  btnSoft: string;
+}
+
+export function getExtraTrackPalette(extraType?: string): ExtraTrackPalette {
+  if (extraType === 'SP') {
+    return {
+      text: 'text-violet-700',
+      bar: 'bg-violet-600',
+      aired: 'bg-violet-600/15',
+      btnSolid: 'bg-violet-600 hover:bg-violet-700 text-white',
+      btnSoft: 'bg-violet-50 hover:bg-violet-600 text-violet-700 hover:text-white',
+    };
+  }
+  if (extraType === '特别篇') {
+    return {
+      text: 'text-sky-700',
+      bar: 'bg-sky-600',
+      aired: 'bg-sky-600/15',
+      btnSolid: 'bg-sky-600 hover:bg-sky-700 text-white',
+      btnSoft: 'bg-sky-50 hover:bg-sky-600 text-sky-700 hover:text-white',
+    };
+  }
+  return {
+    text: 'text-[#a65f3d]',
+    bar: 'bg-[#b86f4c]',
+    aired: 'bg-[#b86f4c]/15',
+    btnSolid: 'bg-[#b86f4c] hover:bg-[#9e5a3a] text-white',
+    btnSoft: 'bg-[#b86f4c]/10 hover:bg-[#b86f4c] text-[#9e5a3a] hover:text-white',
+  };
+}
+
 export function computeAnimeMetrics(item: AnimeItem, sourceMap: Map<string, SeriesSource>): EnrichedAnime {
   const now = new Date();
   const todayStr = formatDate(now);
@@ -819,13 +855,13 @@ export function computeAnimeMetrics(item: AnimeItem, sourceMap: Map<string, Seri
   if (!isCompletedBroadcast && item.status !== '已看完') {
     const desiredAiredForTarget = watchedEp + targetEp;
     if (totalStockEp >= targetEp) {
-      bingeForecastText = '已达开宰阈值';
+      bingeForecastText = `已囤够 ${targetEp} 集`;
     } else if (desiredAiredForTarget <= epSchedule.length) {
       const reachDt = epSchedule[desiredAiredForTarget - 1].dateTime;
       bingeForecastText = `预计 ${formatDate(reachDt)} 囤够 ${targetEp} 集`;
     } else {
-      const shortBy = desiredAiredForTarget - epSchedule.length;
-      bingeForecastText = `完结共囤 ${Math.max(0, epSchedule.length - watchedEp)} 集（差 ${shortBy} 集）`;
+      const maxStockAtEnd = Math.max(0, epSchedule.length - watchedEp);
+      bingeForecastText = `完结共囤 ${maxStockAtEnd} 集（阈值 ${targetEp}）`;
     }
   }
 
@@ -910,6 +946,13 @@ export function resolveLineageInfo(enrichedList: EnrichedAnime[]): void {
   });
 }
 
+function getReleaseSortTime(item: EnrichedAnime): number {
+  const dt =
+    parsePartialDateForCompare(item.actualStartStr) ||
+    parsePartialDateForCompare(item.startDisplayMain);
+  return dt ? dt.getTime() : Number.POSITIVE_INFINITY;
+}
+
 export function compareItemsInGroup(a: EnrichedAnime, b: EnrichedAnime, sortBy: SortMode): number {
   if (sortBy === 'storyOrderAsc') {
     const orderA = a.storyOrder !== null ? a.storyOrder : 999999;
@@ -917,6 +960,9 @@ export function compareItemsInGroup(a: EnrichedAnime, b: EnrichedAnime, sortBy: 
     if (orderA !== orderB) return orderA - orderB;
     const rankMap: Record<EntryKind, number> = { main: 0, movie: 1, spinoff: 2, sub_spinoff: 3 };
     if (rankMap[a.entryKind] !== rankMap[b.entryKind]) return rankMap[a.entryKind] - rankMap[b.entryKind];
+    const relA = getReleaseSortTime(a);
+    const relB = getReleaseSortTime(b);
+    if (relA !== relB) return relA - relB;
   }
   if (a.seriesName && b.seriesName && a.seriesName === b.seriesName) {
     const orderA = a.storyOrder !== null ? a.storyOrder : 999999;
@@ -943,6 +989,9 @@ export function sortItemsForGrid(items: EnrichedAnime[], sortBy: SortMode): Enri
       const ob = b.storyOrder !== null ? b.storyOrder : 999999;
       if (oa !== ob) return oa - ob;
       if (rankMap[a.entryKind] !== rankMap[b.entryKind]) return rankMap[a.entryKind] - rankMap[b.entryKind];
+      const relA = getReleaseSortTime(a);
+      const relB = getReleaseSortTime(b);
+      if (relA !== relB) return relA - relB;
       return (b.updatedAt || 0) - (a.updatedAt || 0);
     });
     return {

@@ -13,6 +13,7 @@ import {
   buildTreeOrderedSeriesItems,
   compareItemsInGroup,
   entryKindLabel,
+  getExtraTrackPalette,
   hasAnyEpisodeInfo,
   mediaFormatLabel,
 } from '../utils/metrics';
@@ -247,10 +248,14 @@ export const TableViews: React.FC<TableViewsProps> = React.memo(({
   const trackBarColors = (
     item: EnrichedAnime,
     isMain: boolean,
-    isLitOnly?: boolean
+    isLitOnly?: boolean,
+    extraType?: string
   ): { watched: string; aired: string } => {
     if (isLitOnly) return { watched: 'bg-amber-600', aired: 'bg-amber-200' };
-    if (!isMain) return { watched: 'bg-teal-600', aired: 'bg-teal-200' };
+    if (!isMain) {
+      const p = getExtraTrackPalette(extraType);
+      return { watched: p.bar, aired: p.aired };
+    }
     if (item.status === '已看完') return { watched: 'bg-indigo-600', aired: 'bg-indigo-200' };
     if (item.isReadyToBinge) return { watched: 'bg-emerald-600', aired: 'bg-emerald-200' };
     if (item.status === '追更中') return { watched: 'bg-rose-600', aired: 'bg-rose-200' };
@@ -409,12 +414,20 @@ export const TableViews: React.FC<TableViewsProps> = React.memo(({
             {item.progressTracks.map((tr) => {
               const pct = tr.total > 0 ? Math.min(100, Math.round((tr.watched / tr.total) * 100)) : 0;
               const airedPct = tr.total > 0 ? Math.min(100, Math.round((tr.aired / tr.total) * 100)) : 0;
-              const barColors = trackBarColors(item, tr.isMain, tr.isLitOnly);
+              const extraPalette =
+                !tr.isMain && !tr.isLitOnly ? getExtraTrackPalette(tr.extraType || tr.key) : null;
+              const barColors = trackBarColors(item, tr.isMain, tr.isLitOnly, tr.extraType || tr.key);
               return (
                 <div key={tr.key} className="space-y-1">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="font-medium text-zinc-800 shrink-0">{tr.label}</span>
+                      <span
+                        className={`font-medium shrink-0 ${
+                          extraPalette ? extraPalette.text : 'text-zinc-800'
+                        }`}
+                      >
+                        {tr.label}
+                      </span>
                       <span className="font-mono-num text-zinc-500 truncate">
                         {tr.isMain && (tr.startEp || 1) > 1
                           ? `${tr.watched > 0 ? `第${tr.startEp}~${(tr.startEp || 1) + tr.watched - 1}集` : '未看'} / 共${tr.total}集`
@@ -498,7 +511,11 @@ export const TableViews: React.FC<TableViewsProps> = React.memo(({
                               <button
                                 type="button"
                                 onClick={() => onFinishTrackType(item.id, tr.key)}
-                                className="px-1.5 py-0.5 text-[11px] bg-teal-50 hover:bg-teal-600 hover:text-white rounded text-teal-700 transition-colors"
+                                className={`px-1.5 py-0.5 text-[11px] rounded transition-colors ${
+                                  extraPalette
+                                    ? extraPalette.btnSoft
+                                    : 'bg-teal-50 hover:bg-teal-600 hover:text-white text-teal-700'
+                                }`}
                               >
                                 全看
                               </button>
@@ -744,7 +761,7 @@ export const TableViews: React.FC<TableViewsProps> = React.memo(({
                               <span className="inline-flex items-center gap-1.5">
                                 <SeriesHierarchyIcon kind={it.entryKind} size="xs" />
                                 {it.partNo && it.partNo > 0
-                                  ? `第 ${it.partNo} 部主线分支 · ${it.title}${it.seriesPartLabel ? ` (${it.seriesPartLabel})` : ''}`
+                                  ? `主线 · ${it.title}${it.seriesPartLabel ? ` (${it.seriesPartLabel})` : ''}`
                                   : '未指定母作的外传 / 剧场版'}
                               </span>
                             </td>

@@ -87,6 +87,109 @@ export function partialDateSortKey(raw?: string): string {
   return normalizePartialDate(raw);
 }
 
+/**
+ * 计算相邻两卷发售日期之间的间隔文案（支持 YYYY-MM-DD / YYYY-MM / YYYY）
+ */
+export function formatVolumeDateGap(
+  prevRaw?: string,
+  currRaw?: string
+): { text: string; title: string } | null {
+  const prev = normalizePartialDate(prevRaw);
+  const curr = normalizePartialDate(currRaw);
+  if (!prev || !curr) return null;
+
+  const fullRe = /^(\d{4})-(\d{2})-(\d{2})$/;
+  const ymRe = /^(\d{4})-(\d{2})$/;
+  const yRe = /^(\d{4})$/;
+
+  const pFull = prev.match(fullRe);
+  const cFull = curr.match(fullRe);
+  if (pFull && cFull) {
+    const py = Number(pFull[1]);
+    const pm = Number(pFull[2]);
+    const pd = Number(pFull[3]);
+    const cy = Number(cFull[1]);
+    const cm = Number(cFull[2]);
+    const cd = Number(cFull[3]);
+
+    const pUtc = Date.UTC(py, pm - 1, pd);
+    const cUtc = Date.UTC(cy, cm - 1, cd);
+    const diffDays = Math.round((cUtc - pUtc) / 86400000);
+    if (Number.isNaN(diffDays) || diffDays < 0) return null;
+    if (diffDays === 0) {
+      return { text: '同日', title: `距上一卷同日发售（${prev}）` };
+    }
+    if (diffDays < 30) {
+      return { text: `隔${diffDays}天`, title: `距上一卷（${prev}）${diffDays}天` };
+    }
+
+    let years = cy - py;
+    let months = cm - pm;
+    let days = cd - pd;
+    if (days < 0) {
+      months -= 1;
+      days += new Date(Date.UTC(cy, cm - 1, 0)).getUTCDate();
+    }
+    if (months < 0) {
+      years -= 1;
+      months += 12;
+    }
+
+    const detailParts: string[] = [];
+    if (years > 0) detailParts.push(`${years}年`);
+    if (months > 0) detailParts.push(`${months}个月`);
+    if (days > 0) detailParts.push(`${days}天`);
+    const detail = detailParts.join('');
+
+    let shortText = '';
+    if (years > 0) {
+      shortText = months > 0 ? `隔${years}年${months}个月` : `隔${years}年`;
+    } else if (months > 0) {
+      shortText = days > 0 ? `隔${months}个月${days}天` : `隔${months}个月`;
+    } else {
+      shortText = `隔${diffDays}天`;
+    }
+
+    return {
+      text: shortText,
+      title: `距上一卷（${prev}）${detail}（共${diffDays}天）`,
+    };
+  }
+
+  const pYm = prev.match(ymRe) || pFull;
+  const cYm = curr.match(ymRe) || cFull;
+  if (pYm && cYm) {
+    const totalMonths =
+      (Number(cYm[1]) - Number(pYm[1])) * 12 + (Number(cYm[2]) - Number(pYm[2]));
+    if (totalMonths < 0) return null;
+    if (totalMonths === 0) {
+      return { text: '同月', title: `距上一卷同月发售（${prev}）` };
+    }
+    const years = Math.floor(totalMonths / 12);
+    const months = totalMonths % 12;
+    const label =
+      years > 0
+        ? months > 0
+          ? `${years}年${months}个月`
+          : `${years}年`
+        : `${months}个月`;
+    return { text: `隔${label}`, title: `距上一卷（${prev}）约${label}` };
+  }
+
+  const pY = prev.match(yRe) || pYm;
+  const cY = curr.match(yRe) || cYm;
+  if (pY && cY) {
+    const years = Number(cY[1]) - Number(pY[1]);
+    if (years < 0) return null;
+    if (years === 0) {
+      return { text: '同年', title: `距上一卷同年发售（${prev}）` };
+    }
+    return { text: `隔${years}年`, title: `距上一卷（${prev}）约${years}年` };
+  }
+
+  return null;
+}
+
 export function parseLocalDateTime(dateStr: string, timeStr: string): Date {
   const norm = normalizePartialDate(dateStr) || formatDate(new Date());
   const [y, m, d] = norm.split('-').map(Number);

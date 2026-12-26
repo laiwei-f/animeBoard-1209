@@ -30,6 +30,7 @@ import {
   getEpisodeInfo,
   getExtraEpisodeDetail,
   getExtraEpisodeSubLabel,
+  getExtraTrackPalette,
   hasAnyEpisodeInfo,
   mediaFormatLabel,
   SPINOFF_RELATION_LABELS,
@@ -365,9 +366,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
     ? getExtraEpisodeSubLabel(editingExtraObj, editingExtraSubIdx)
     : '';
 
-  const trackBarColors = (isMain: boolean, isLitOnly?: boolean): { watched: string; aired: string } => {
+  const trackBarColors = (
+    isMain: boolean,
+    isLitOnly?: boolean,
+    extraType?: string
+  ): { watched: string; aired: string } => {
     if (isLitOnly) return { watched: 'bg-amber-600', aired: 'bg-amber-200' };
-    if (!isMain) return { watched: 'bg-teal-600', aired: 'bg-teal-200' };
+    if (!isMain) {
+      const p = getExtraTrackPalette(extraType);
+      return { watched: p.bar, aired: p.aired };
+    }
     if (item.status === '已看完') return { watched: 'bg-indigo-600', aired: 'bg-indigo-200' };
     if (item.isReadyToBinge) return { watched: 'bg-emerald-600', aired: 'bg-emerald-200' };
     if (item.status === '追更中') return { watched: 'bg-rose-600', aired: 'bg-rose-200' };
@@ -535,12 +543,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
               {item.progressTracks.map((tr) => {
                 const pct = tr.total > 0 ? Math.min(100, Math.round((tr.watched / tr.total) * 100)) : 0;
                 const airedPct = tr.total > 0 ? Math.min(100, Math.round((tr.aired / tr.total) * 100)) : 0;
-                const barColors = trackBarColors(tr.isMain, tr.isLitOnly);
+                const extraPalette =
+                  !tr.isMain && !tr.isLitOnly ? getExtraTrackPalette(tr.extraType || tr.key) : null;
+                const barColors = trackBarColors(tr.isMain, tr.isLitOnly, tr.extraType || tr.key);
                 return (
                   <div key={tr.key} className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-semibold text-zinc-900">{tr.label}</span>
+                        <span
+                          className={`font-semibold ${
+                            extraPalette ? extraPalette.text : 'text-zinc-900'
+                          }`}
+                        >
+                          {tr.label}
+                        </span>
                         <span className="font-mono-num text-zinc-500">
                           {tr.watched}/{tr.total}
                           {tr.unit || '集'}
@@ -609,7 +625,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                               <button
                                 type="button"
                                 onClick={() => onPlusTrackType(item.id, tr.key)}
-                                className="px-2 py-0.5 text-[11px] font-mono-num bg-teal-600 text-white rounded hover:bg-teal-700"
+                                className={`px-2 py-0.5 text-[11px] font-mono-num rounded transition-colors ${
+                                  extraPalette
+                                    ? extraPalette.btnSolid
+                                    : 'bg-teal-600 text-white hover:bg-teal-700'
+                                }`}
                               >
                                 +1
                               </button>
