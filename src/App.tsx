@@ -3502,6 +3502,13 @@ export default function App() {
           onOpenEditor={(seriesScope, editSourceId) =>
             setSourceEditorState({ open: true, seriesScope, editSourceId })
           }
+          onUpdateSource={(updated) =>
+            commitStore(
+              animeList,
+              seriesSources.map((s) => (s.id === updated.id ? updated : s)),
+              calendarEvents
+            )
+          }
           onFilterBoardBySeries={(sName) => {
             if (viewMode === 'manga' || viewMode === 'asmr') {
               setViewMode(lastBoardViewRef.current);

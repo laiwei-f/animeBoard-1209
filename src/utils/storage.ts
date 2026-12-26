@@ -594,6 +594,62 @@ let pendingWriteTimer: number | null = null;
 let pendingWritePayload: TrackerStore | null = null;
 let pendingQuotaCb: (() => void) | undefined;
 
+function shouldSaveIdbBackup(oldRaw: string, newRaw: string): boolean {
+  if (!oldRaw) return false;
+  const oldLen = oldRaw.length;
+  const newLen = newRaw.length;
+  if (oldLen >= 1024) {
+    if (newLen < oldLen && (oldLen - newLen) * 5 >= oldLen) return true;
+    if (newLen > oldLen && newLen - oldLen >= 10 * 1024 && (newLen - oldLen) * 4 >= oldLen) return true;
+  }
+  try {
+    const oldObj = JSON.parse(oldRaw) as Record<string, unknown>;
+    const newObj = JSON.parse(newRaw) as Record<string, unknown>;
+    const keys = ['animeList', 'seriesSources', 'calendarEvents', 'pureMangaList', 'pureAsmrList'];
+    let oldTotal = 0;
+    let newTotal = 0;
+    for (const k of keys) {
+      const o = Array.isArray(oldObj[k]) ? oldObj[k].length : 0;
+      const n = Array.isArray(newObj[k]) ? newObj[k].length : 0;
+      oldTotal += o;
+      newTotal += n;
+      if (n < o && (o - n >= 3 || (o >= 2 && (o - n) * 5 >= o))) return true;
+      if (n > o && n - o >= 10) return true;
+    }
+    if (newTotal < oldTotal && oldTotal - newTotal >= 5) return true;
+    if (newTotal > oldTotal && newTotal - oldTotal >= 10) return true;
+  } catch {
+    return true;
+  }
+  return false;
+}
+
+async function saveWithIdbBackup(savedAtStr: string, json: string): Promise<void> {
+  try {
+    const oldRaw = await idbGet(STORAGE_KEY);
+    if (oldRaw && shouldSaveIdbBackup(oldRaw, json)) {
+      const listKey = `${STORAGE_KEY}_backups`;
+      const prevListRaw = await idbGet(listKey);
+      let list: Array<{ savedAt: number; json: string }> = [];
+      if (prevListRaw) {
+        try {
+          const parsed = JSON.parse(prevListRaw);
+          if (Array.isArray(parsed)) list = parsed;
+        } catch {
+          list = [];
+        }
+      }
+      list.push({ savedAt: Date.now(), json: oldRaw });
+      if (list.length > 5) list = list.slice(list.length - 5);
+      await idbPut(listKey, JSON.stringify(list));
+    }
+  } catch {
+    // ignore idb backup error
+  }
+  await idbPut(`${STORAGE_KEY}_meta`, savedAtStr);
+  await idbPut(STORAGE_KEY, json);
+}
+
 export function writeStoreNow(payload: TrackerStore, onQuotaWarning?: () => void): void {
   if (pendingWriteTimer !== null) {
     window.clearTimeout(pendingWriteTimer);
@@ -619,7 +675,13 @@ export function writeStoreNow(payload: TrackerStore, onQuotaWarning?: () => void
     }
     void idbPut(`${STORAGE_KEY}_meta`, savedAtStr);
     void idbPut(STORAGE_KEY, json);
-    void invoke('cmd_save_data', { json }).catch(() => {});
+    let diskJson = json;
+    try {
+      diskJson = JSON.stringify(full, null, 2);
+    } catch {
+      // fallback to compact json
+    }
+    void invoke('cmd_save_data', { json: diskJson }).catch(() => {});
     return;
   }
   try {
@@ -632,8 +694,7 @@ export function writeStoreNow(payload: TrackerStore, onQuotaWarning?: () => void
     }
     onQuotaWarning?.();
   }
-  void idbPut(`${STORAGE_KEY}_meta`, savedAtStr);
-  void idbPut(STORAGE_KEY, json);
+  void saveWithIdbBackup(savedAtStr, json);
 }
 
 export function scheduleWriteStore(payload: TrackerStore, delayMs = 800, onQuotaWarning?: () => void): void {
@@ -677,9 +738,16 @@ export async function flushAndPersistStoreToDisk(snapshot?: TrackerStore): Promi
   try {
     let json = '';
     if (snapshot) {
-      json = JSON.stringify({ ...snapshot, savedAt: Date.now() });
+      json = JSON.stringify({ ...snapshot, savedAt: Date.now() }, null, 2);
     } else {
-      json = localStorage.getItem(STORAGE_KEY) || '';
+      const cached = localStorage.getItem(STORAGE_KEY) || '';
+      if (cached) {
+        try {
+          json = JSON.stringify(JSON.parse(cached), null, 2);
+        } catch {
+          json = cached;
+        }
+      }
     }
     if (json) {
       await invoke('cmd_save_data', { json });

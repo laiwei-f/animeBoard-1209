@@ -14,11 +14,13 @@ import {
   Pencil,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   Tv,
   X,
 } from 'lucide-react';
 import type { AnimeItem, OpenerConfig, SeriesSource, VolKind } from '../types';
+import { buildSourceAiPatch, mergeSourceAiPatch, sanitizeFileName } from '../utils/aiPatch';
 import { formatVolumeDateGap } from '../utils/date';
 import { normalizeLinkList } from '../utils/links';
 import {
@@ -38,6 +40,7 @@ import {
   volumeLabel,
   volumeSummaryText,
 } from '../utils/series';
+import { AiPatchModal } from './AiPatchModal';
 import { ReadLinks } from './ReadLinks';
 
 const DETAIL_KIND_STYLES: Record<
@@ -98,6 +101,7 @@ interface SeriesShelfModalProps {
   onDeleteVolumeNote: (srcId: string, kind: VolKind, volNo: number, noteIdx: number) => void;
   onMoveSource: (srcId: string, dir: -1 | 1) => void;
   onOpenEditor: (seriesScope: string | null, editSourceId: string | null) => void;
+  onUpdateSource: (updated: SeriesSource) => void;
   onFilterBoardBySeries: (seriesName: string) => void;
   onJumpAnimeOnBoard: (animeId: string) => void;
   onToast: (msg: string) => void;
@@ -136,6 +140,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
   onDeleteVolumeNote,
   onMoveSource,
   onOpenEditor,
+  onUpdateSource,
   onFilterBoardBySeries,
   onJumpAnimeOnBoard,
   onToast,
@@ -149,6 +154,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
   const [previewAnimeId, setPreviewAnimeId] = useState<string | null>(null);
   const [previewExtraIdx, setPreviewExtraIdx] = useState<number | null>(null);
   const [previewScope, setPreviewScope] = useState<'all' | 'main'>('all');
+  const [aiPatchOpen, setAiPatchOpen] = useState(false);
 
   useEffect(() => {
     try {
@@ -891,6 +897,14 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                     )}
                     <button
                       type="button"
+                      onClick={() => setAiPatchOpen(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white/85 hover:bg-indigo-50 border border-indigo-200/80 text-indigo-700 rounded-lg shadow-xs transition-colors"
+                      title="导出此原作的精简 JSON 模板给 AI，或导回补全结果"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" /> AI 补全
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => onOpenEditor(null, detailSource.id)}
                       className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-zinc-900 text-white rounded-lg hover:bg-zinc-800 shadow-xs"
                     >
@@ -1397,6 +1411,23 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                   </div>
                 </div>
               </div>
+              <AiPatchModal
+                open={aiPatchOpen}
+                onClose={() => setAiPatchOpen(false)}
+                heading="原作分卷 AI 补全（导入 / 导出）"
+                targetTitle={detailSource.title}
+                fileName={`原作补全_${sanitizeFileName(detailSource.title)}.json`}
+                templateData={buildSourceAiPatch(detailSource)}
+                saveHint="已读状态与个人笔记不会被改动。"
+                onApplyPatch={(parsed, opts) => {
+                  const res = mergeSourceAiPatch(detailSource, parsed, opts);
+                  if (res.changedCount > 0) {
+                    onUpdateSource(res.next);
+                  }
+                  onToast(res.summary);
+                  return res.summary;
+                }}
+              />
             </div>
           );
         })()}

@@ -1024,11 +1024,160 @@ async fn cmd_load_data(app: tauri::AppHandle) -> Result<Option<String>, String> 
     Ok(Some(content))
 }
 
+const AUTO_BACKUP_DIR_NAME: &str = "backups";
+const AUTO_BACKUP_MAX_FILES: usize = 5;
+
+fn format_backup_timestamp_utc8(unix_secs: u64) -> String {
+    let secs = unix_secs as i64 + 8 * 3600;
+    let days = secs.div_euclid(86400);
+    let secs_of_day = secs.rem_euclid(86400);
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{:04}{:02}{:02}_{:02}{:02}{:02}",
+        year, m, d, hour, minute, second
+    )
+}
+
+fn count_json_array_field(val: &serde_json::Value, key: &str) -> usize {
+    val.get(key)
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0)
+}
+
+fn should_auto_backup(old_raw: &str, new_raw: &str) -> bool {
+    let old_len = old_raw.len();
+    let new_len = new_raw.len();
+    if old_len == 0 {
+        return false;
+    }
+
+    if old_len >= 1024 {
+        if new_len < old_len {
+            let drop_bytes = old_len - new_len;
+            if drop_bytes.saturating_mul(5) >= old_len {
+                return true;
+            }
+        } else {
+            let grow_bytes = new_len - old_len;
+            if grow_bytes >= 10 * 1024 && grow_bytes.saturating_mul(4) >= old_len {
+                return true;
+            }
+        }
+    }
+
+    let old_val: serde_json::Value = match serde_json::from_str(old_raw) {
+        Ok(v) => v,
+        Err(_) => return true,
+    };
+    let new_val: serde_json::Value = match serde_json::from_str(new_raw) {
+        Ok(v) => v,
+        Err(_) => return true,
+    };
+
+    let keys = [
+        "animeList",
+        "seriesSources",
+        "calendarEvents",
+        "pureMangaList",
+        "pureAsmrList",
+    ];
+    let mut old_total: usize = 0;
+    let mut new_total: usize = 0;
+
+    for key in keys.iter() {
+        let o = count_json_array_field(&old_val, key);
+        let n = count_json_array_field(&new_val, key);
+        old_total += o;
+        new_total += n;
+
+        if n < o {
+            let dropped = o - n;
+            if dropped >= 3 || (o >= 2 && dropped.saturating_mul(5) >= o) {
+                return true;
+            }
+        } else if n > o && (n - o) >= 10 {
+            return true;
+        }
+    }
+
+    if new_total < old_total && (old_total - new_total) >= 5 {
+        return true;
+    }
+    if new_total > old_total && (new_total - old_total) >= 10 {
+        return true;
+    }
+
+    false
+}
+
+fn create_auto_backup(dir: &Path, old_raw: &str) -> Result<(), String> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let backup_dir = dir.join(AUTO_BACKUP_DIR_NAME);
+    fs::create_dir_all(&backup_dir).map_err(|e| format!("创建备份目录失败: {e}"))?;
+
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let ts = format_backup_timestamp_utc8(secs);
+    let mut bak_path = backup_dir.join(format!("anime_tracker_data.bak-{ts}.json"));
+    let mut seq: u32 = 1;
+    while bak_path.exists() {
+        bak_path = backup_dir.join(format!("anime_tracker_data.bak-{ts}_{seq}.json"));
+        seq += 1;
+    }
+
+    fs::write(&bak_path, old_raw.as_bytes()).map_err(|e| format!("写入自动备份失败: {e}"))?;
+
+    if let Ok(entries) = fs::read_dir(&backup_dir) {
+        let mut bak_files: Vec<(String, PathBuf)> = entries
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.starts_with("anime_tracker_data.bak-") && name.ends_with(".json") {
+                    Some((name, e.path()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if bak_files.len() > AUTO_BACKUP_MAX_FILES {
+            bak_files.sort_by(|a, b| a.0.cmp(&b.0));
+            let remove_count = bak_files.len() - AUTO_BACKUP_MAX_FILES;
+            for (_, path) in bak_files.into_iter().take(remove_count) {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn cmd_save_data(app: tauri::AppHandle, json: String) -> Result<(), String> {
     let dir = resolve_storage_dir(&app)?;
     fs::create_dir_all(&dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
     let data_file = dir.join(DATA_FILE_NAME);
+    if data_file.exists() {
+        if let Ok(old_raw) = fs::read_to_string(&data_file) {
+            if should_auto_backup(&old_raw, &json) {
+                create_auto_backup(&dir, &old_raw)?;
+            }
+        }
+    }
     let tmp_file = dir.join("anime_tracker_data.json.tmp");
     fs::write(&tmp_file, json.as_bytes()).map_err(|e| format!("写入临时文件失败: {e}"))?;
     if data_file.exists() {

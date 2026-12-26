@@ -37,6 +37,7 @@ import type {
   VolKind,
   VolumeItem,
 } from '../types';
+import { buildAnimeAiPatch, computeAnimeAiPatchMerge, sanitizeFileName } from '../utils/aiPatch';
 import { formatDate, isFullDateStr, normalizePartialDate, parsePartialDateForCompare } from '../utils/date';
 import { normalizeLinkList } from '../utils/links';
 import {
@@ -60,6 +61,7 @@ import {
   toggleVolEntryPick,
   VOL_KINDS,
 } from '../utils/series';
+import { AiPatchModal } from './AiPatchModal';
 import { LinkListEditor } from './ReadLinks';
 import { VolumeEditor } from './VolumeEditor';
 import { ConfirmDialog } from './WipeConfirmModal';
@@ -131,6 +133,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
   const [completedYear, setCompletedYear] = useState('');
   const [completedMonth, setCompletedMonth] = useState('');
   const [pendingConfirmCompleted, setPendingConfirmCompleted] = useState(false);
+  const [aiPatchOpen, setAiPatchOpen] = useState(false);
 
   // Schedule & Ep counts
   const [startDate, setStartDate] = useState(formatDate(new Date()));
@@ -605,13 +608,26 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
               支持分割放送分段、SP/OVA特典、跳卷改编映射与系列衍生关系
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            {!isMediaOnlyFormat(mediaFormat) && (
+              <button
+                type="button"
+                onClick={() => setAiPatchOpen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/80 text-indigo-700 rounded-lg transition-colors"
+                title="导出当前番剧的精简 JSON 模板给 AI，或导回补全结果"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                AI 补全
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <datalist id="anime-form-series-list">
@@ -2625,6 +2641,88 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
         }}
         onCancel={() => setPendingConfirmCompleted(false)}
       />
+
+      {aiPatchOpen && (
+        <AiPatchModal
+          open={aiPatchOpen}
+          onClose={() => setAiPatchOpen(false)}
+          heading="番剧信息 AI 补全（导入 / 导出）"
+          targetTitle={title || '新番剧'}
+          fileName={`番剧补全_${sanitizeFileName(title || '新番剧')}.json`}
+          templateData={buildAnimeAiPatch({
+            animeId: editId || '',
+            title,
+            seriesName,
+            entryKind,
+            seriesPartLabel,
+            storyOrder,
+            storyTimelineDesc,
+            spinoffAnchorNote,
+            isCompleted,
+            completedYear,
+            completedMonth,
+            startDate,
+            regularAirTime,
+            cycle,
+            startEp,
+            totalEp: Math.max(1, Number(firstSegTotalEp) || 12),
+            voiceActors,
+            links,
+            episodes: preservedEpisodes,
+            extraEpisodes,
+          })}
+          saveHint="已看进度、个人笔记与封面不会被改动。"
+          onApplyPatch={(parsed, opts) => {
+            const res = computeAnimeAiPatchMerge(
+              {
+                animeId: editId || '',
+                title,
+                seriesName,
+                entryKind,
+                seriesPartLabel,
+                storyOrder,
+                storyTimelineDesc,
+                spinoffAnchorNote,
+                isCompleted,
+                completedYear,
+                completedMonth,
+                startDate,
+                regularAirTime,
+                cycle,
+                startEp,
+                totalEp: Math.max(1, Number(firstSegTotalEp) || 12),
+                voiceActors,
+                links,
+                episodes: preservedEpisodes,
+                extraEpisodes,
+              },
+              parsed,
+              opts
+            );
+            const p = res.patch;
+            if (p.title !== undefined) setTitle(p.title);
+            if (p.seriesName !== undefined) setSeriesName(p.seriesName);
+            if (p.entryKind !== undefined) setEntryKind(p.entryKind);
+            if (p.seriesPartLabel !== undefined) setSeriesPartLabel(p.seriesPartLabel);
+            if (p.storyOrder !== undefined) setStoryOrder(p.storyOrder);
+            if (p.storyTimelineDesc !== undefined) setStoryTimelineDesc(p.storyTimelineDesc);
+            if (p.spinoffAnchorNote !== undefined) setSpinoffAnchorNote(p.spinoffAnchorNote);
+            if (p.isCompleted !== undefined) setIsCompleted(p.isCompleted);
+            if (p.completedYear !== undefined) setCompletedYear(p.completedYear);
+            if (p.completedMonth !== undefined) setCompletedMonth(p.completedMonth);
+            if (p.startDate !== undefined) setStartDate(p.startDate);
+            if (p.regularAirTime !== undefined) setRegularAirTime(p.regularAirTime);
+            if (p.cycle !== undefined) setCycle(p.cycle);
+            if (p.totalEp !== undefined) setFirstSegTotalEp(p.totalEp);
+            if (p.voiceActors !== undefined) setVoiceActors(p.voiceActors);
+            if (p.links !== undefined) setLinks(p.links);
+            if (p.episodes !== undefined) setPreservedEpisodes(p.episodes);
+            if (p.extraEpisodes !== undefined) setExtraEpisodes(p.extraEpisodes);
+            onToast(res.summary);
+            return res.summary;
+          }}
+        />
+      )}
     </div>
   );
 };
