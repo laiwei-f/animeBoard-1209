@@ -30,7 +30,9 @@ export interface SourceAiPatch {
   type: string;
   status: string;
   unit: string;
+  startVol: number;
   total: number;
+  note: string;
   links: LinkItem[];
   volumes: SourceAiPatchVolume[];
 }
@@ -183,14 +185,16 @@ export function buildSourceAiPatch(src: SeriesSource): SourceAiPatch {
   return {
     _block: 'series_source_patch',
     _guide:
-      '请根据作品信息补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、sourceId、kind、volNo；2) date 填写发售日期（支持 YYYY-MM-DD、YYYY-MM 或 YYYY）；3) intro 填写简洁中文简介；4) links 为 [{"label":"名称","url":"网址"}]；5) 如不确定请留空字符串 ""，不要编造。',
+      '请根据作品信息补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、sourceId、kind、volNo；2) note 填写作品简介/备注，startVol 为正卷起始卷号（默认1）；3) date 填写发售日期（支持 YYYY-MM-DD、YYYY-MM 或 YYYY）；4) intro 填写该卷简洁中文简介；5) links 为 [{"label":"名称","url":"网址"}]；6) 如不确定请留空字符串 ""，不要编造。',
     sourceId: src.id,
     seriesName: src.seriesName || '',
     title: src.title || '',
     type: src.type || '轻小说',
     status: src.status || '连载中',
     unit: src.unit || '卷',
+    startVol: Math.max(1, Number(src.startVol) || 1),
     total: Math.max(Number(src.total) || 0, volumes.filter((v) => v.kind === '正卷').length),
+    note: src.note || '',
     links: normalizeLinkList(src),
     volumes,
   };
@@ -246,7 +250,21 @@ export function mergeSourceAiPatch(
   const nextType = pickStr(src.type, rawPatch.type);
   const nextStatus = pickStr(src.status, rawPatch.status);
   const nextUnit = pickStr(src.unit, rawPatch.unit);
+  const nextNote = pickStr(src.note, rawPatch.note);
   const nextLinks = pickLinks(normalizeLinkList(src), rawPatch.links);
+
+  let nextStartVol: number | undefined =
+    src.startVol && Number(src.startVol) > 1 ? Math.floor(Number(src.startVol)) : undefined;
+  if (rawPatch.startVol !== undefined && rawPatch.startVol !== null && rawPatch.startVol !== '') {
+    const parsedStart = Math.floor(Number(rawPatch.startVol));
+    if (Number.isFinite(parsedStart) && parsedStart >= 1) {
+      const currStart = nextStartVol || 1;
+      if ((currStart === 1 && parsedStart > 1) || (overwrite && parsedStart !== currStart)) {
+        nextStartVol = parsedStart > 1 ? parsedStart : undefined;
+        changedCount += 1;
+      }
+    }
+  }
 
   const existingVols = normalizeVolumes(src.volumes).map((v) => ({
     ...v,
@@ -354,8 +372,10 @@ export function mergeSourceAiPatch(
     type: nextType,
     status: nextStatus,
     unit: nextUnit,
+    startVol: nextStartVol,
     total: nextTotal,
     totalByKind: nextTotalByKind,
+    note: nextNote,
     links: nextLinks,
     volumes: existingVols,
   };

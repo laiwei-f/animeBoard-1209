@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, BookMarked, ChevronDown, ChevronRight, Plus, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, BookMarked, ChevronDown, ChevronRight, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type { SeriesSource, VolKind, VolumeItem } from '../types';
+import { buildSourceAiPatch, mergeSourceAiPatch, sanitizeFileName } from '../utils/aiPatch';
 import { normalizeLinkList } from '../utils/links';
 import {
   assignSeriesThemes,
@@ -21,6 +22,7 @@ import {
   syncLegacyWatchedFields,
   VOL_KINDS,
 } from '../utils/series';
+import { AiPatchModal } from './AiPatchModal';
 import { LinkListEditor } from './ReadLinks';
 import { VolumeEditor } from './VolumeEditor';
 
@@ -110,6 +112,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [revealedKindsById, setRevealedKindsById] = useState<Record<string, VolKind[]>>({});
   const [newSourceKind, setNewSourceKind] = useState<VolKind>('正卷');
+  const [aiPatchSrcId, setAiPatchSrcId] = useState<string | null>(null);
   const scopeKey = seriesScope || '__all__';
 
   useEffect(() => {
@@ -630,6 +633,15 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
                       )}
                       <button
                         type="button"
+                        onClick={() => setAiPatchSrcId(src.id)}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-indigo-700 bg-white/85 hover:bg-indigo-50 border border-indigo-200/80 rounded-md transition-colors mr-1"
+                        title="导出此原作的精简 JSON 模板给 AI，或导回补全结果"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        AI 补全
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => removeSrc(idx)}
                         className="p-1 text-zinc-500 hover:text-red-600 hover:bg-white/60 rounded"
                         title="删除此原作"
@@ -986,6 +998,41 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
           </div>
         </div>
       </form>
+
+      {(() => {
+        const targetIdx = aiPatchSrcId ? draft.findIndex((s) => s.id === aiPatchSrcId) : -1;
+        const targetSrc = targetIdx >= 0 ? draft[targetIdx] : null;
+        if (!targetSrc) return null;
+        return (
+          <AiPatchModal
+            open={true}
+            onClose={() => setAiPatchSrcId(null)}
+            heading="原作条目 AI 补全（导入 / 导出）"
+            targetTitle={targetSrc.title || '未命名原作'}
+            fileName={`原作补全_${sanitizeFileName(targetSrc.title || '未命名原作')}.json`}
+            templateData={buildSourceAiPatch(targetSrc)}
+            saveHint="已读状态与个人笔记不会被改动；导入后请点击「保存更改」。"
+            onApplyPatch={(parsed, opts) => {
+              const res = mergeSourceAiPatch(targetSrc, parsed, opts);
+              if (res.changedCount > 0) {
+                updateSrc(targetIdx, res.next);
+                const nextVols = normalizeVolumes(res.next.volumes);
+                setRevealedKindsById((prev) => ({
+                  ...prev,
+                  [targetSrc.id]: VOL_KINDS.filter(
+                    (k) =>
+                      readKindTotal(res.next, k) > 0 ||
+                      readKindCount(res.next, k) > 0 ||
+                      nextVols.some((v) => v.kind === k)
+                  ),
+                }));
+              }
+              onToast(res.summary);
+              return res.summary;
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };
