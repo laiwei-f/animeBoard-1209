@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowUpRight,
   BarChart3,
@@ -104,6 +105,21 @@ interface MiniCalEvent {
   epNo?: number;
 }
 
+interface EpHoverPreview {
+  epLabel: string;
+  trackLabel?: string;
+  isExtra?: boolean;
+  isWatched: boolean;
+  isAired: boolean;
+  title: string;
+  intro: string;
+  linksCount: number;
+  notesCount: number;
+  left: number;
+  top: number;
+  placeAbove: boolean;
+}
+
 function parseYMFromStr(dateStr?: string): { year: number; month: number } | null {
   if (!dateStr || !/^\d{4}-\d{2}/.test(dateStr)) return null;
   const [y, m] = dateStr.split('-').map(Number);
@@ -154,7 +170,60 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
     return { year: now.getFullYear(), month: now.getMonth() };
   });
   const [selectedCalDate, setSelectedCalDate] = useState<string>('');
+  const [hoverPreview, setHoverPreview] = useState<EpHoverPreview | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
   const sourceMap = new Map(seriesSources.map((s) => [s.id, s]));
+
+  const clearHoverPreview = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoverPreview(null);
+  };
+
+  const scheduleHoverPreview = (
+    el: HTMLElement,
+    payload: Omit<EpHoverPreview, 'left' | 'top' | 'placeAbove'>
+  ) => {
+    if (!payload.title && !payload.intro && payload.linksCount === 0 && payload.notesCount === 0) {
+      clearHoverPreview();
+      return;
+    }
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+    }
+    const rect = el.getBoundingClientRect();
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      const popWidth = 276;
+      const left = Math.max(
+        12,
+        Math.min(window.innerWidth - popWidth - 12, rect.left + rect.width / 2 - popWidth / 2)
+      );
+      const placeAbove = rect.top > 180;
+      const top = placeAbove ? rect.top - 8 : rect.bottom + 8;
+      setHoverPreview({ ...payload, left, top, placeAbove });
+    }, 160);
+  };
+
+  useEffect(() => {
+    const dismiss = () => clearHoverPreview();
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('resize', dismiss);
+    return () => {
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('resize', dismiss);
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    clearHoverPreview();
+  }, [item?.id, activeTab]);
 
   const airDateMap = useMemo(() => {
     const map = new Map<string, MiniCalEvent[]>();
@@ -1275,7 +1344,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                   return (
                     <React.Fragment key={epNo}>
                       <div
-                        onClick={() => setEditingTarget(isEditing ? null : { kind: 'main', epNo })}
+                        onClick={() => {
+                          clearHoverPreview();
+                          setEditingTarget(isEditing ? null : { kind: 'main', epNo });
+                        }}
+                        onMouseEnter={(e) => {
+                          if (isEditing || !hasContent) return;
+                          scheduleHoverPreview(e.currentTarget, {
+                            epLabel: `第 ${epNo} 集`,
+                            isExtra: false,
+                            isWatched,
+                            isAired,
+                            title: info?.title?.trim() || '',
+                            intro: info?.intro?.trim() || '',
+                            linksCount: info?.links?.length || 0,
+                            notesCount: info?.notes?.length || 0,
+                          });
+                        }}
+                        onMouseLeave={clearHoverPreview}
                         className={`rounded-lg border p-2 cursor-pointer transition-all ${
                           isEditing
                             ? 'border-zinc-900 bg-zinc-50 ring-1 ring-zinc-900/10'
@@ -1305,10 +1391,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                           </button>
                         </div>
                         {(info?.title || info?.intro || hasContent) && (
-                          <div
-                            className="mt-1.5 space-y-0.5"
-                            title={[info?.title, info?.intro].filter(Boolean).join('\n') || undefined}
-                          >
+                          <div className="mt-1.5 space-y-0.5">
                             {info?.title && (
                               <div className="text-[11px] font-medium text-zinc-800 truncate leading-snug">
                                 {info.title}
@@ -1434,11 +1517,27 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                             return (
                               <React.Fragment key={`extra-${ex.idx}-${subIdx}`}>
                                 <div
-                                  onClick={() =>
+                                  onClick={() => {
+                                    clearHoverPreview();
                                     setEditingTarget(
                                       isEditing ? null : { kind: 'extra', extraIdx: ex.idx, subIdx }
-                                    )
-                                  }
+                                    );
+                                  }}
+                                  onMouseEnter={(e) => {
+                                    if (isEditing || !hasContent) return;
+                                    scheduleHoverPreview(e.currentTarget, {
+                                      epLabel: cardEpLabel,
+                                      trackLabel: ex.title ? `${ex.epNo} · ${ex.title}` : ex.epNo,
+                                      isExtra: true,
+                                      isWatched,
+                                      isAired,
+                                      title: detail.title.trim(),
+                                      intro: detail.intro.trim(),
+                                      linksCount: detail.links.length,
+                                      notesCount: detail.notes.length,
+                                    });
+                                  }}
+                                  onMouseLeave={clearHoverPreview}
                                   className={`rounded-lg border p-2 cursor-pointer transition-all ${
                                     isEditing
                                       ? 'border-zinc-900 bg-zinc-50 ring-1 ring-zinc-900/10'
@@ -1450,7 +1549,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                                   <div className="flex items-center justify-between gap-1">
                                     <span
                                       className={`text-xs font-mono-num font-semibold truncate ${typeTone.text}`}
-                                      title={`${subLabel}${ex.airDate ? ` · ${ex.airDate}` : ''}`}
                                     >
                                       {cardEpLabel}
                                     </span>
@@ -1473,10 +1571,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                                     </button>
                                   </div>
                                   {(detail.title || detail.intro || hasContent) && (
-                                    <div
-                                      className="mt-1.5 space-y-0.5"
-                                      title={[detail.title, detail.intro].filter(Boolean).join('\n') || undefined}
-                                    >
+                                    <div className="mt-1.5 space-y-0.5">
                                       {detail.title && (
                                         <div className="text-[11px] font-medium text-zinc-800 truncate leading-snug">
                                           {detail.title}
@@ -1814,6 +1909,92 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
           </div>
         )}
       </div>
+
+      {hoverPreview &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            style={{
+              left: hoverPreview.left,
+              top: hoverPreview.top,
+            }}
+            className={`fixed z-[90] w-[276px] max-w-[calc(100vw-24px)] pointer-events-none rounded-xl border bg-white/95 backdrop-blur-md shadow-[0_12px_32px_rgba(15,23,42,0.16)] overflow-hidden transition-opacity ${
+              hoverPreview.placeAbove ? '-translate-y-full' : ''
+            } ${hoverPreview.isExtra ? 'border-teal-200/90' : 'border-zinc-200/90'}`}
+          >
+            <div
+              className={`px-3 py-1.5 border-b flex items-center justify-between gap-2 ${
+                hoverPreview.isExtra
+                  ? 'bg-teal-50/70 border-teal-100'
+                  : 'bg-zinc-50/90 border-zinc-100'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  className={`text-[11px] font-mono-num font-semibold shrink-0 ${
+                    hoverPreview.isExtra ? 'text-teal-800' : 'text-zinc-900'
+                  }`}
+                >
+                  {hoverPreview.epLabel}
+                </span>
+                {hoverPreview.trackLabel && (
+                  <span className="text-[10px] text-teal-700/80 truncate">
+                    {hoverPreview.trackLabel}
+                  </span>
+                )}
+              </div>
+              <span
+                className={`text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0 leading-none ${
+                  hoverPreview.isWatched
+                    ? hoverPreview.isExtra
+                      ? 'bg-teal-600 text-white'
+                      : 'bg-emerald-600 text-white'
+                    : !hoverPreview.isAired
+                      ? 'bg-zinc-100 text-zinc-400'
+                      : 'bg-zinc-200/80 text-zinc-700'
+                }`}
+              >
+                {hoverPreview.isWatched ? '已看' : hoverPreview.isAired ? '未看' : '未播'}
+              </span>
+            </div>
+
+            <div className="p-3 space-y-1.5">
+              {hoverPreview.title && (
+                <div className="text-xs font-semibold text-zinc-900 leading-snug break-words">
+                  {hoverPreview.title}
+                </div>
+              )}
+              {hoverPreview.intro && (
+                <div className="text-[11px] text-zinc-600 leading-relaxed whitespace-pre-wrap break-words max-h-[180px] overflow-hidden">
+                  {hoverPreview.intro}
+                </div>
+              )}
+              {(hoverPreview.linksCount > 0 || hoverPreview.notesCount > 0) && (
+                <div
+                  className={`flex items-center gap-3 text-[10px] text-zinc-500 ${
+                    hoverPreview.title || hoverPreview.intro
+                      ? 'pt-1.5 border-t border-zinc-100'
+                      : ''
+                  }`}
+                >
+                  {hoverPreview.linksCount > 0 && (
+                    <span className="inline-flex items-center gap-1">
+                      <Link2 className="w-3 h-3 text-zinc-400" />
+                      {hoverPreview.linksCount} 条链接
+                    </span>
+                  )}
+                  {hoverPreview.notesCount > 0 && (
+                    <span className="inline-flex items-center gap-1">
+                      <StickyNote className="w-3 h-3 text-zinc-400" />
+                      {hoverPreview.notesCount} 条笔记
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
     </aside>
   );
 });
