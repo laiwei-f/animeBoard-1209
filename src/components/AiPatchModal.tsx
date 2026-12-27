@@ -216,9 +216,7 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
     }
     setAiLoading(true);
     setAiStatusText(
-      cfg.provider !== 'gemini' && cfg.keenableSearch
-        ? '正在通过 Keenable 联网搜索...'
-        : 'AI 查询生成中...'
+      cfg.keenableSearch ? '正在通过 Keenable 联网搜索...' : 'AI 查询生成中...'
     );
     setAiGeneratedNotice(false);
     setAiSearchCount(0);
@@ -312,10 +310,10 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
                 aiCfg && hasUsableAiConfig(aiCfg) && (
                   <span className="text-[10px] font-mono-num text-indigo-700 bg-indigo-50 border border-indigo-200/70 px-1.5 py-0.5 rounded">
                     {getAiProviderMeta(aiCfg.provider).shortLabel} · {aiCfg.model}
-                    {aiCfg.provider === 'gemini' && aiCfg.enableSearch
-                      ? ' · 联网'
-                      : aiCfg.provider !== 'gemini' && aiCfg.keenableSearch
-                        ? ' · Keenable'
+                    {aiCfg.keenableSearch
+                      ? ' · Keenable'
+                      : aiCfg.provider === 'gemini' && aiCfg.enableSearch
+                        ? ' · 联网'
                         : ''}
                   </span>
                 )

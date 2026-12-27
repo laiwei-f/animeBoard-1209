@@ -732,7 +732,7 @@ export async function requestAiPatchCompletion(
   let searchCount = 0;
   let searchWarning: string | undefined;
 
-  if (cfg.provider !== 'gemini' && cfg.keenableSearch) {
+  if (cfg.keenableSearch) {
     const query = buildSearchQueryFromTemplate(templateData, options?.targetTitle);
     if (query) {
       options?.onStatus?.('正在通过 Keenable 联网搜索...');
@@ -775,8 +775,24 @@ export async function requestAiPatchCompletion(
     ...(searchContext ? [searchContext] : []),
     templateJson,
   ].join('\n');
-  const text = await callAiRaw(cfg, prompt, 120);
-  return { text, searchCount, searchWarning };
+  try {
+    const text = await callAiRaw(cfg, prompt, 120);
+    return { text, searchCount, searchWarning };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    const isQuotaError = msg.includes('(429)') || /quota|resource_exhausted/i.test(msg);
+    if (cfg.provider === 'gemini' && cfg.enableSearch && isQuotaError) {
+      options?.onStatus?.('联网搜索额度不足，正在改为直接生成...');
+      const text = await callAiRaw({ ...cfg, enableSearch: false }, prompt, 120);
+      return {
+        text,
+        searchCount: 0,
+        searchWarning:
+          'Google 联网搜索触发额度限制 (429)，已自动关闭联网搜索并用模型自身知识生成；也可在接口设置中关闭该选项避免等待。',
+      };
+    }
+    throw err;
+  }
 }
 
 export async function fetchAiModels(

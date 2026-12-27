@@ -571,24 +571,31 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ open, onClose,
               <input
                 type="checkbox"
                 checked={enableSearch}
-                onChange={(e) => setEnableSearch(e.target.checked)}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setEnableSearch(checked);
+                  if (checked) setKeenableSearch(false);
+                }}
                 className="rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
               />
-              <span>启用 Google 联网搜索（查发售日/卷名更准）</span>
+              <span>启用 Google 联网搜索（官方独立额度，易触发 429）</span>
             </label>
           )}
 
-          {provider !== 'gemini' && (
-            <div className="space-y-2 rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-2.5">
-              <label className="flex items-center gap-2 cursor-pointer select-none text-zinc-700">
-                <input
-                  type="checkbox"
-                  checked={keenableSearch}
-                  onChange={(e) => setKeenableSearch(e.target.checked)}
-                  className="rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
-                />
-                <span>启用 Keenable 联网搜索（先查网页再填表）</span>
-              </label>
+          <div className="space-y-2 rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-2.5">
+            <label className="flex items-center gap-2 cursor-pointer select-none text-zinc-700">
+              <input
+                type="checkbox"
+                checked={keenableSearch}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setKeenableSearch(checked);
+                  if (checked && provider === 'gemini') setEnableSearch(false);
+                }}
+                className="rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              <span>启用 Keenable 联网搜索（先查网页再填表）</span>
+            </label>
               {keenableSearch && (
                 <div className="space-y-1.5 pt-1">
                   <div className="flex items-center justify-between gap-2">
@@ -626,7 +633,6 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ open, onClose,
                 </div>
               )}
             </div>
-          )}
 
           <div className="flex items-start gap-1.5 text-[11px] text-emerald-700 bg-emerald-50/75 border border-emerald-200/70 rounded-lg px-2.5 py-2 leading-relaxed">
             <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5" />
