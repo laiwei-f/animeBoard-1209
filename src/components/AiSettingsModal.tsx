@@ -1,30 +1,56 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Check, ChevronDown, Eye, EyeOff, Loader2, RefreshCw, Search, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  Copy,
+  Eye,
+  EyeOff,
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   AI_PROVIDER_LIST,
   type AiApiConfig,
+  type AiApiProfile,
+  type AiConfigStore,
   type AiModelOption,
   type AiProvider,
   callAiRaw,
   DEFAULT_GEMINI_BASE_URL,
   DEFAULT_GEMINI_MODEL,
   fetchAiModels,
+  generateAiProfileId,
+  getActiveAiProfile,
   getAiProviderMeta,
+  getDefaultAiConfig,
   hasUsableAiConfig,
   isKnownDefaultBaseUrl,
   isKnownDefaultModel,
-  loadAiConfig,
-  saveAiConfig,
+  loadAiConfigStore,
+  saveAiConfigStore,
   searchKeenable,
 } from '../utils/aiConfig';
 
 interface AiSettingsModalProps {
   open: boolean;
   onClose: () => void;
-  onSaved?: (cfg: AiApiConfig) => void;
+  onSaved?: (cfg: AiApiConfig, store: AiConfigStore) => void;
 }
 
 export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ open, onClose, onSaved }) => {
+  const [profiles, setProfiles] = useState<AiApiProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState('default');
+  const [profileName, setProfileName] = useState('默认方案');
+  const [renaming, setRenaming] = useState(false);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+
   const [provider, setProvider] = useState<AiProvider>('gemini');
   const [apiKey, setApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState(DEFAULT_GEMINI_BASE_URL);
@@ -46,25 +72,42 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ open, onClose,
   const [modelFilter, setModelFilter] = useState('');
   const [modelFetchError, setModelFetchError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    setTestResult(null);
+  const applyProfileToForm = (p: AiApiProfile) => {
+    setActiveProfileId(p.id);
+    setProfileName(p.name);
+    setProvider(p.provider);
+    setApiKey(p.apiKey);
+    setBaseUrl(p.baseUrl);
+    setModel(p.model);
+    setEnableSearch(p.enableSearch);
+    setKeenableSearch(p.keenableSearch);
+    setKeenableApiKey(p.keenableApiKey);
     setShowKey(false);
     setShowKeenableKey(false);
+    setTestResult(null);
     setModels([]);
     setModelPickerOpen(false);
     setModelFilter('');
     setModelFetchError(null);
-    void loadAiConfig().then((cfg) => {
-      setProvider(cfg.provider);
-      setApiKey(cfg.apiKey);
-      setBaseUrl(cfg.baseUrl);
-      setModel(cfg.model);
-      setEnableSearch(cfg.enableSearch);
-      setKeenableSearch(cfg.keenableSearch);
-      setKeenableApiKey(cfg.keenableApiKey);
+    setRenaming(false);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    void loadAiConfigStore().then((store) => {
+      setProfiles(store.profiles);
+      applyProfileToForm(getActiveAiProfile(store));
     });
   }, [open]);
+
+  useEffect(() => {
+    if (renaming) {
+      window.requestAnimationFrame(() => {
+        renameInputRef.current?.focus();
+        renameInputRef.current?.select();
+      });
+    }
+  }, [renaming]);
 
   const filteredModels = useMemo(() => {
     const q = modelFilter.trim().toLowerCase();
@@ -77,6 +120,71 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ open, onClose,
   if (!open) return null;
 
   const currentMeta = getAiProviderMeta(provider);
+
+  const buildCurrentConfig = (): AiApiConfig => ({
+    provider,
+    apiKey: apiKey.trim(),
+    baseUrl: baseUrl.trim().replace(/\/+$/, ''),
+    model: model.trim(),
+    enableSearch,
+    keenableSearch,
+    keenableApiKey: keenableApiKey.trim(),
+  });
+
+  const snapshotCurrentProfiles = (): AiApiProfile[] => {
+    const cfg = buildCurrentConfig();
+    const cleanName = profileName.trim() || `${getAiProviderMeta(cfg.provider).shortLabel} 方案`;
+    const updated: AiApiProfile = { id: activeProfileId, name: cleanName, ...cfg };
+    if (profiles.length === 0) return [updated];
+    return profiles.map((p) => (p.id === activeProfileId ? updated : p));
+  };
+
+  const handleSelectProfile = (nextId: string) => {
+    if (nextId === activeProfileId) return;
+    const synced = snapshotCurrentProfiles();
+    const target = synced.find((p) => p.id === nextId);
+    if (!target) return;
+    setProfiles(synced);
+    applyProfileToForm(target);
+  };
+
+  const handleAddProfile = () => {
+    const synced = snapshotCurrentProfiles();
+    const newId = generateAiProfileId();
+    const def = getDefaultAiConfig(provider);
+    const nextIdx = synced.length + 1;
+    const created: AiApiProfile = {
+      ...def,
+      id: newId,
+      name: `方案 ${nextIdx}`,
+      keenableApiKey: keenableApiKey.trim(),
+    };
+    setProfiles([...synced, created]);
+    applyProfileToForm(created);
+    setRenaming(true);
+  };
+
+  const handleDuplicateProfile = () => {
+    const synced = snapshotCurrentProfiles();
+    const current = synced.find((p) => p.id === activeProfileId);
+    if (!current) return;
+    const copy: AiApiProfile = {
+      ...current,
+      id: generateAiProfileId(),
+      name: `${current.name} 副本`,
+    };
+    setProfiles([...synced, copy]);
+    applyProfileToForm(copy);
+    setRenaming(true);
+  };
+
+  const handleDeleteProfile = () => {
+    if (profiles.length <= 1) return;
+    const remaining = profiles.filter((p) => p.id !== activeProfileId);
+    const fallback = remaining[0];
+    setProfiles(remaining);
+    if (fallback) applyProfileToForm(fallback);
+  };
 
   const handleSwitchProvider = (next: AiProvider) => {
     if (next === provider) return;
@@ -95,16 +203,6 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ open, onClose,
     }
     setEnableSearch(next === 'gemini');
   };
-
-  const buildCurrentConfig = (): AiApiConfig => ({
-    provider,
-    apiKey: apiKey.trim(),
-    baseUrl: baseUrl.trim().replace(/\/+$/, ''),
-    model: model.trim(),
-    enableSearch,
-    keenableSearch,
-    keenableApiKey: keenableApiKey.trim(),
-  });
 
   const handleTest = async () => {
     const cfg = buildCurrentConfig();
@@ -169,8 +267,12 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ open, onClose,
   const handleSave = async () => {
     setSaving(true);
     try {
-      const saved = await saveAiConfig(buildCurrentConfig());
-      onSaved?.(saved);
+      const nextProfiles = snapshotCurrentProfiles();
+      const savedStore = await saveAiConfigStore({
+        activeProfileId,
+        profiles: nextProfiles,
+      });
+      onSaved?.(getActiveAiProfile(savedStore), savedStore);
       onClose();
     } finally {
       setSaving(false);
@@ -205,7 +307,113 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ open, onClose,
           </button>
         </div>
 
+        {/* Sleek single-row profile bar */}
+        <div className="px-4 py-2 border-b border-zinc-100 bg-zinc-50/60 flex items-center justify-between gap-2">
+          {renaming ? (
+            <div className="flex items-center gap-1.5 flex-1 min-w-0">
+              <input
+                ref={renameInputRef}
+                type="text"
+                value={profileName}
+                onChange={(e) => setProfileName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === 'Escape') {
+                    e.preventDefault();
+                    setRenaming(false);
+                  }
+                }}
+                onBlur={() => setRenaming(false)}
+                placeholder="输入方案名称..."
+                className="flex-1 min-w-0 px-2.5 py-1 rounded-md border border-indigo-400 bg-white text-xs text-zinc-900 focus:outline-none"
+              />
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setRenaming(false)}
+                className="p-1 rounded-md bg-indigo-600 text-white hover:bg-indigo-700 shrink-0"
+                title="完成重命名"
+              >
+                <Check className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto no-scrollbar">
+                {profiles.map((p) => {
+                  const isActive = p.id === activeProfileId;
+                  const liveProvider = isActive ? provider : p.provider;
+                  const liveName = isActive ? profileName.trim() || p.name : p.name;
+                  const dotColor =
+                    liveProvider === 'gemini'
+                      ? 'bg-indigo-500'
+                      : liveProvider === 'openai'
+                        ? 'bg-emerald-500'
+                        : liveProvider === 'openai-responses'
+                          ? 'bg-sky-500'
+                          : 'bg-amber-500';
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleSelectProfile(p.id)}
+                      onDoubleClick={() => {
+                        if (isActive) setRenaming(true);
+                      }}
+                      title={`${liveName}（${getAiProviderMeta(liveProvider).label}）${isActive ? ' · 双击重命名' : ''}`}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-all ${
+                        isActive
+                          ? 'bg-white text-zinc-900 border border-zinc-200/90 shadow-2xs'
+                          : 'text-zinc-500 border border-transparent hover:text-zinc-800 hover:bg-white/60'
+                      }`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}`} />
+                      <span className="max-w-[110px] truncate">{liveName}</span>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={handleAddProfile}
+                  className="p-1 rounded-md text-zinc-400 hover:text-indigo-600 hover:bg-white shrink-0 transition-colors"
+                  title="新建方案"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex items-center gap-0.5 shrink-0 pl-1 border-l border-zinc-200/70">
+                <button
+                  type="button"
+                  onClick={() => setRenaming(true)}
+                  className="p-1 rounded-md text-zinc-400 hover:text-zinc-800 hover:bg-white transition-colors"
+                  title="重命名当前方案"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDuplicateProfile}
+                  className="p-1 rounded-md text-zinc-400 hover:text-zinc-800 hover:bg-white transition-colors"
+                  title="复制当前方案（方便同接口换模型）"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+                {profiles.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteProfile}
+                    className="p-1 rounded-md text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                    title="删除当前方案"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+
         <div className="p-5 space-y-4 text-xs overflow-y-auto">
+
           {/* Provider Switch */}
           <div className="space-y-1.5">
             <span className="text-zinc-600 font-medium">接口协议</span>

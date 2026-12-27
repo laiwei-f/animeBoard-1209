@@ -12,6 +12,16 @@ export interface AiApiConfig {
   keenableApiKey: string;
 }
 
+export interface AiApiProfile extends AiApiConfig {
+  id: string;
+  name: string;
+}
+
+export interface AiConfigStore {
+  activeProfileId: string;
+  profiles: AiApiProfile[];
+}
+
 export interface KeenableSearchResult {
   title: string;
   url: string;
@@ -141,26 +151,95 @@ function sanitizeAiConfig(raw: unknown): AiApiConfig {
   };
 }
 
-export function loadAiConfigLocal(): AiApiConfig {
+export function generateAiProfileId(): string {
+  return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function getDefaultProfileName(cfg: AiApiConfig): string {
+  const short = getAiProviderMeta(cfg.provider).shortLabel;
+  const model = cfg.model.trim();
+  return model ? `${short} · ${model}` : short;
+}
+
+function sanitizeProfile(raw: unknown, fallbackId: string): AiApiProfile {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const base = sanitizeAiConfig(obj);
+  const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : fallbackId;
+  const name =
+    typeof obj.name === 'string' && obj.name.trim()
+      ? obj.name.trim()
+      : getDefaultProfileName(base);
+  return { ...base, id, name };
+}
+
+function normalizeAiConfigStore(raw: unknown): AiConfigStore {
+  if (raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).profiles)) {
+    const obj = raw as Record<string, unknown>;
+    const rawProfiles = obj.profiles as unknown[];
+    const seen = new Set<string>();
+    const profiles: AiApiProfile[] = [];
+    rawProfiles.forEach((item, idx) => {
+      let profile = sanitizeProfile(item, `profile_${idx + 1}`);
+      if (seen.has(profile.id)) {
+        profile = { ...profile, id: `${profile.id}_${idx + 1}` };
+      }
+      seen.add(profile.id);
+      profiles.push(profile);
+    });
+    if (profiles.length > 0) {
+      const requested = typeof obj.activeProfileId === 'string' ? obj.activeProfileId.trim() : '';
+      const activeProfileId = profiles.some((p) => p.id === requested) ? requested : profiles[0].id;
+      return { activeProfileId, profiles };
+    }
+  }
+
+  // Legacy single-config object migration
+  if (raw && typeof raw === 'object') {
+    const base = sanitizeAiConfig(raw);
+    const hasCustomData = Boolean(
+      base.apiKey ||
+        base.keenableApiKey ||
+        base.provider !== 'gemini' ||
+        !isKnownDefaultBaseUrl(base.baseUrl) ||
+        !isKnownDefaultModel(base.model)
+    );
+    const profile: AiApiProfile = {
+      ...base,
+      id: 'default',
+      name: hasCustomData ? getDefaultProfileName(base) : '默认方案',
+    };
+    return { activeProfileId: profile.id, profiles: [profile] };
+  }
+
+  const def = getDefaultAiConfig('gemini');
+  const profile: AiApiProfile = { ...def, id: 'default', name: '默认方案' };
+  return { activeProfileId: profile.id, profiles: [profile] };
+}
+
+export function getActiveAiProfile(store: AiConfigStore): AiApiProfile {
+  return store.profiles.find((p) => p.id === store.activeProfileId) || store.profiles[0];
+}
+
+export function loadAiConfigStoreLocal(): AiConfigStore {
   try {
     const raw = localStorage.getItem(AI_CONFIG_LS_KEY);
     if (raw) {
-      return sanitizeAiConfig(JSON.parse(raw));
+      return normalizeAiConfigStore(JSON.parse(raw));
     }
   } catch {
     // ignore storage errors
   }
-  return getDefaultAiConfig('gemini');
+  return normalizeAiConfigStore(null);
 }
 
-export async function loadAiConfig(): Promise<AiApiConfig> {
-  const local = loadAiConfigLocal();
+export async function loadAiConfigStore(): Promise<AiConfigStore> {
+  const local = loadAiConfigStoreLocal();
   const invoke = getTauriInvoke();
   if (!invoke) return local;
   try {
     const diskRaw = (await invoke('cmd_get_ai_config')) as string | null;
     if (diskRaw) {
-      const parsed = sanitizeAiConfig(JSON.parse(diskRaw));
+      const parsed = normalizeAiConfigStore(JSON.parse(diskRaw));
       try {
         localStorage.setItem(AI_CONFIG_LS_KEY, JSON.stringify(parsed));
       } catch {
@@ -174,8 +253,8 @@ export async function loadAiConfig(): Promise<AiApiConfig> {
   return local;
 }
 
-export async function saveAiConfig(cfg: AiApiConfig): Promise<AiApiConfig> {
-  const clean = sanitizeAiConfig(cfg);
+export async function saveAiConfigStore(store: AiConfigStore): Promise<AiConfigStore> {
+  const clean = normalizeAiConfigStore(store);
   const json = JSON.stringify(clean, null, 2);
   try {
     localStorage.setItem(AI_CONFIG_LS_KEY, json);
@@ -190,6 +269,29 @@ export async function saveAiConfig(cfg: AiApiConfig): Promise<AiApiConfig> {
       // ignore disk sync failure
     }
   }
+  return clean;
+}
+
+export function loadAiConfigLocal(): AiApiConfig {
+  const active = getActiveAiProfile(loadAiConfigStoreLocal());
+  return sanitizeAiConfig(active);
+}
+
+export async function loadAiConfig(): Promise<AiApiConfig> {
+  const store = await loadAiConfigStore();
+  return sanitizeAiConfig(getActiveAiProfile(store));
+}
+
+export async function saveAiConfig(cfg: AiApiConfig): Promise<AiApiConfig> {
+  const clean = sanitizeAiConfig(cfg);
+  const store = await loadAiConfigStore();
+  const nextProfiles = store.profiles.map((p) =>
+    p.id === store.activeProfileId ? { ...p, ...clean } : p
+  );
+  await saveAiConfigStore({
+    activeProfileId: store.activeProfileId,
+    profiles: nextProfiles,
+  });
   return clean;
 }
 

@@ -12,10 +12,13 @@ import {
 } from 'lucide-react';
 import {
   type AiApiConfig,
+  type AiConfigStore,
+  getActiveAiProfile,
   getAiProviderMeta,
   hasUsableAiConfig,
-  loadAiConfig,
+  loadAiConfigStore,
   requestAiPatchCompletion,
+  saveAiConfigStore,
 } from '../utils/aiConfig';
 import { downloadAiPatchJson, parseAiPatchJson } from '../utils/aiPatch';
 import { AiSettingsModal } from './AiSettingsModal';
@@ -50,6 +53,7 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
   const [loadedFileName, setLoadedFileName] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aiStore, setAiStore] = useState<AiConfigStore | null>(null);
   const [aiCfg, setAiCfg] = useState<AiApiConfig | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiStatusText, setAiStatusText] = useState('');
@@ -76,7 +80,10 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
       setAiSearchCount(0);
       setAiSearchWarning('');
       dragDepthRef.current = 0;
-      void loadAiConfig().then(setAiCfg);
+      void loadAiConfigStore().then((store) => {
+        setAiStore(store);
+        setAiCfg(getActiveAiProfile(store));
+      });
     }
     return () => {
       if (downloadTimerRef.current !== null) {
@@ -188,8 +195,20 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
     }
   };
 
+  const handleQuickSwitchProfile = async (nextId: string) => {
+    if (!aiStore || nextId === aiStore.activeProfileId) return;
+    const nextStore = await saveAiConfigStore({
+      ...aiStore,
+      activeProfileId: nextId,
+    });
+    setAiStore(nextStore);
+    setAiCfg(getActiveAiProfile(nextStore));
+  };
+
   const handleAiGenerate = async () => {
-    const cfg = aiCfg || (await loadAiConfig());
+    const store = aiStore || (await loadAiConfigStore());
+    const cfg = getActiveAiProfile(store);
+    setAiStore(store);
     setAiCfg(cfg);
     if (!hasUsableAiConfig(cfg)) {
       setSettingsOpen(true);
@@ -276,15 +295,30 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
           <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="font-semibold text-zinc-800">1. 生成或导出补全模板</span>
-              {aiCfg && hasUsableAiConfig(aiCfg) && (
-                <span className="text-[10px] font-mono-num text-indigo-700 bg-indigo-50 border border-indigo-200/70 px-1.5 py-0.5 rounded">
-                  {getAiProviderMeta(aiCfg.provider).shortLabel} · {aiCfg.model}
-                  {aiCfg.provider === 'gemini' && aiCfg.enableSearch
-                    ? ' · 联网'
-                    : aiCfg.provider !== 'gemini' && aiCfg.keenableSearch
-                      ? ' · Keenable'
-                      : ''}
-                </span>
+              {aiStore && aiStore.profiles.length > 1 ? (
+                <select
+                  value={aiStore.activeProfileId}
+                  onChange={(e) => void handleQuickSwitchProfile(e.target.value)}
+                  className="text-[11px] font-medium text-indigo-800 bg-indigo-50 border border-indigo-200/80 rounded-md px-2 py-0.5 focus:outline-none focus:border-indigo-400 max-w-[230px]"
+                  title="快速切换已保存的 AI 接口方案"
+                >
+                  {aiStore.profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} · {getAiProviderMeta(p.provider).shortLabel}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                aiCfg && hasUsableAiConfig(aiCfg) && (
+                  <span className="text-[10px] font-mono-num text-indigo-700 bg-indigo-50 border border-indigo-200/70 px-1.5 py-0.5 rounded">
+                    {getAiProviderMeta(aiCfg.provider).shortLabel} · {aiCfg.model}
+                    {aiCfg.provider === 'gemini' && aiCfg.enableSearch
+                      ? ' · 联网'
+                      : aiCfg.provider !== 'gemini' && aiCfg.keenableSearch
+                        ? ' · Keenable'
+                        : ''}
+                  </span>
+                )
               )}
             </div>
             <p className="text-[11px] text-zinc-500 leading-relaxed">
@@ -485,7 +519,10 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
       <AiSettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
-        onSaved={(cfg) => setAiCfg(cfg)}
+        onSaved={(cfg, store) => {
+          setAiCfg(cfg);
+          setAiStore(store);
+        }}
       />
     </div>
   );
