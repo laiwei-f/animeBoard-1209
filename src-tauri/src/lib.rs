@@ -14,6 +14,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const DATA_FILE_NAME: &str = "anime_tracker_data.json";
 const NETWORK_CFG_NAME: &str = "network_config.json";
+const AI_CFG_NAME: &str = "ai_config.json";
 const CACHE_CFG_NAME: &str = "cache_config.json";
 const STORAGE_CFG_NAME: &str = "storage_dir.txt";
 const ASMR_DIR_CFG_NAME: &str = "asmr_download_dir.txt";
@@ -1185,6 +1186,154 @@ async fn cmd_save_data(app: tauri::AppHandle, json: String) -> Result<(), String
     }
     fs::rename(&tmp_file, &data_file).map_err(|e| format!("保存本地数据失败: {e}"))?;
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiHttpResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+#[tauri::command]
+async fn cmd_get_ai_config(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let dir = resolve_storage_dir(&app)?;
+    let cfg_path = dir.join(AI_CFG_NAME);
+    if !cfg_path.exists() {
+        return Ok(None);
+    }
+    let content = fs::read_to_string(&cfg_path).map_err(|e| format!("读取 AI 配置失败: {e}"))?;
+    Ok(Some(content))
+}
+
+#[tauri::command]
+async fn cmd_save_ai_config(app: tauri::AppHandle, json: String) -> Result<(), String> {
+    let dir = resolve_storage_dir(&app)?;
+    fs::create_dir_all(&dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
+    fs::write(dir.join(AI_CFG_NAME), json.as_bytes())
+        .map_err(|e| format!("保存 AI 配置失败: {e}"))?;
+    Ok(())
+}
+
+fn run_ai_curl_request(
+    app: &tauri::AppHandle,
+    method: &str,
+    url: &str,
+    body_json: Option<&str>,
+    headers: Vec<String>,
+    timeout_secs: Option<u64>,
+) -> Result<AiHttpResponse, String> {
+    let trimmed_url = url.trim();
+    if !trimmed_url.starts_with("https://") && !trimmed_url.starts_with("http://") {
+        return Err("接口地址必须以 http:// 或 https:// 开头".to_string());
+    }
+    let dir = resolve_storage_dir(app)?;
+    fs::create_dir_all(&dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
+
+    let mut _req_guard: Option<TempFileGuard> = None;
+    let mut req_path_arg: Option<String> = None;
+    if let Some(body) = body_json {
+        let req_path = next_temp_file_path(&dir, "ai_req");
+        fs::write(&req_path, body.as_bytes())
+            .map_err(|e| format!("写入请求临时文件失败: {e}"))?;
+        req_path_arg = Some(format!("@{}", req_path.to_string_lossy()));
+        _req_guard = Some(TempFileGuard(req_path));
+    }
+
+    let cfg_path = next_temp_file_path(&dir, "ai_hdr");
+    let _cfg_guard = TempFileGuard(cfg_path.clone());
+    let mut cfg_lines = if body_json.is_some() {
+        String::from("header = \"Content-Type: application/json\"\n")
+    } else {
+        String::from("header = \"Accept: application/json\"\n")
+    };
+    for h in headers {
+        let clean = h
+            .replace('\r', "")
+            .replace('\n', "")
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        if !clean.is_empty() {
+            cfg_lines.push_str(&format!("header = \"{clean}\"\n"));
+        }
+    }
+    fs::write(&cfg_path, cfg_lines.as_bytes())
+        .map_err(|e| format!("写入请求头配置失败: {e}"))?;
+
+    let (proxy, ignore_cert_errors) = resolve_effective_network_for_curl(Some(&dir));
+    let secs = timeout_secs.unwrap_or(90).clamp(5, 300);
+    let secs_str = secs.to_string();
+
+    let mut cmd = build_curl_base_command(proxy.as_deref(), ignore_cert_errors, "10485760");
+    cmd.args([
+        "-sS",
+        "-L",
+        "--noproxy",
+        "localhost,127.0.0.1",
+        "--max-time",
+        &secs_str,
+        "-X",
+        method,
+        "-K",
+    ])
+    .arg(&cfg_path);
+    if let Some(ref data_arg) = req_path_arg {
+        cmd.arg("--data-binary").arg(data_arg);
+    }
+    cmd.args(["-w", "\n__AI_STATUS__:%{http_code}"])
+        .arg(trimmed_url);
+
+    let output = cmd.output().map_err(|e| format!("启动 curl 失败: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+    if let Some(pos) = stdout.rfind("\n__AI_STATUS__:") {
+        let body = stdout[..pos].to_string();
+        let code_str = stdout[pos + "\n__AI_STATUS__:".len()..].trim();
+        let status = code_str.parse::<u16>().unwrap_or(0);
+        if status == 0 && !output.status.success() {
+            return Err(if !stderr.is_empty() {
+                format!("网络请求失败: {stderr}")
+            } else {
+                "网络请求失败，请检查代理设置或接口地址".to_string()
+            });
+        }
+        return Ok(AiHttpResponse { status, body });
+    }
+
+    if !output.status.success() {
+        return Err(if !stderr.is_empty() {
+            format!("网络请求失败: {stderr}")
+        } else {
+            "网络请求失败，请检查代理设置或接口地址".to_string()
+        });
+    }
+
+    Ok(AiHttpResponse {
+        status: 200,
+        body: stdout,
+    })
+}
+
+#[tauri::command]
+async fn cmd_ai_complete(
+    app: tauri::AppHandle,
+    url: String,
+    body_json: String,
+    headers: Vec<String>,
+    timeout_secs: Option<u64>,
+) -> Result<AiHttpResponse, String> {
+    run_ai_curl_request(&app, "POST", &url, Some(&body_json), headers, timeout_secs)
+}
+
+#[tauri::command]
+async fn cmd_ai_get(
+    app: tauri::AppHandle,
+    url: String,
+    headers: Vec<String>,
+    timeout_secs: Option<u64>,
+) -> Result<AiHttpResponse, String> {
+    run_ai_curl_request(&app, "GET", &url, None, headers, timeout_secs)
 }
 
 #[tauri::command]
@@ -8164,6 +8313,10 @@ pub fn run() {
             cmd_clear_webview_cache,
             cmd_get_network_config,
             cmd_save_network_config,
+            cmd_get_ai_config,
+            cmd_save_ai_config,
+            cmd_ai_complete,
+            cmd_ai_get,
             cmd_detect_windows_proxy,
             cmd_detect_browsers,
             cmd_restart_app,
