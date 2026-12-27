@@ -718,6 +718,22 @@ function buildSearchQueryFromTemplate(templateData: unknown, fallbackTitle?: str
     baseParts.push('各卷 发售日期 标题 简介');
   } else {
     baseParts.push('动画 播出日期 各话标题 分集简介');
+    const extraTypes = new Set<string>();
+    if (Array.isArray(obj.extraEpisodes)) {
+      for (const item of obj.extraEpisodes) {
+        if (!item || typeof item !== 'object') continue;
+        const exType =
+          typeof (item as Record<string, unknown>).type === 'string'
+            ? ((item as Record<string, unknown>).type as string).trim()
+            : '';
+        if (exType) extraTypes.add(exType);
+      }
+    }
+    if (extraTypes.size > 0) {
+      baseParts.push(...Array.from(extraTypes).slice(0, 4));
+    } else {
+      baseParts.push('OVA 特别篇');
+    }
   }
   return baseParts.join(' ').trim();
 }
@@ -750,7 +766,7 @@ export async function requestAiPatchCompletion(
             '【联网搜索辅助参考（来自 Keenable，摘要通常并不完整）】',
             ...lines,
             '',
-            '使用说明：以上搜索摘要仅用于补充最新动态与核对关键日期/名称。请务必结合上述资料【与你自身已有的可靠知识】一起完整填写所有字段（包括每集的标题和简介、各卷的标题与发售日）。不要因为某集或某卷未出现在摘要里就留空！若资料与你的记忆冲突，以资料中更新更准的信息为准；仅当你完全不了解该条目时才留空字符串 ""。',
+            '使用说明：以上搜索摘要仅用于补充最新动态与核对关键日期/名称。请务必结合上述资料【与你自身已有的可靠知识】一起完整填写所有字段（包括正篇及 OVA/OAD/SP/特别篇每集的标题和简介、各卷的标题与发售日）。不要因为某集、某卷或某特典未出现在摘要里就留空！若资料与你的记忆冲突，以资料中更新更准的信息为准；仅当你完全不了解该条目时才留空字符串 ""。',
             '',
           ].join('\n');
         } else {

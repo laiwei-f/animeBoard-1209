@@ -44,6 +44,13 @@ export interface AnimeAiPatchEpisode {
   links: LinkItem[];
 }
 
+export interface AnimeAiPatchExtraDetail {
+  epNo: number;
+  title: string;
+  intro: string;
+  links: LinkItem[];
+}
+
 export interface AnimeAiPatchExtra {
   type: string;
   epNo: string;
@@ -52,6 +59,7 @@ export interface AnimeAiPatchExtra {
   count: number;
   adaptRange: string;
   links: LinkItem[];
+  episodeDetails: AnimeAiPatchExtraDetail[];
 }
 
 export interface AnimeAiPatch {
@@ -435,20 +443,35 @@ export function buildAnimeAiPatch(state: AnimeFormPatchState): AnimeAiPatch {
     });
   }
 
-  const extraEpisodes: AnimeAiPatchExtra[] = (state.extraEpisodes || []).map((ex) => ({
-    type: ex.type || 'OVA',
-    epNo: ex.epNo || '',
-    title: ex.title || '',
-    airDate: ex.airDate || '',
-    count: Math.max(1, Number(ex.count) || 1),
-    adaptRange: ex.adaptRange || '',
-    links: normalizeLinkList(ex),
-  }));
+  const extraEpisodes: AnimeAiPatchExtra[] = (state.extraEpisodes || []).map((ex) => {
+    const cnt = Math.max(1, Math.min(100, Number(ex.count) || 1));
+    const detailMap = ex.episodeDetails || {};
+    const episodeDetails: AnimeAiPatchExtraDetail[] = [];
+    for (let i = 1; i <= cnt; i++) {
+      const found = detailMap[i];
+      episodeDetails.push({
+        epNo: i,
+        title: found?.title || '',
+        intro: found?.intro || '',
+        links: found ? normalizeLinkList(found) : [],
+      });
+    }
+    return {
+      type: ex.type || 'OVA',
+      epNo: ex.epNo || '',
+      title: ex.title || '',
+      airDate: ex.airDate || '',
+      count: cnt,
+      adaptRange: ex.adaptRange || '',
+      links: normalizeLinkList(ex),
+      episodeDetails,
+    };
+  });
 
   return {
     _block: 'anime_patch',
     _guide:
-      '请根据番剧名称补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、animeId、epNo；2) startDate 填写 YYYY-MM-DD，regularAirTime 填写 HH:mm；3) entryKind 仅限 main/spinoff/sub_spinoff/movie；4) voiceActors 为中文声优名数组；5) episodes 填写每集标题和简洁中文简介；6) 不确定的字段留空 ""，不要编造。',
+      '请根据番剧名称补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、animeId、epNo；2) startDate 填写 YYYY-MM-DD，regularAirTime 填写 HH:mm；3) entryKind 仅限 main/spinoff/sub_spinoff/movie；4) voiceActors 为中文声优名数组；5) episodes 填写正篇每集标题和简洁中文简介；6) extraEpisodes 为 OVA/OAD/SP/特别篇，请在 episodeDetails 中按 epNo(1~count) 填写每一集的 title 和简洁中文 intro（若已知该作品还有未列出的 OVA/OAD/SP/特别篇也可补充）；7) 不确定的字段留空 ""，不要编造。',
     animeId: state.animeId || '',
     title: state.title || '',
     seriesName: state.seriesName || '',
@@ -676,12 +699,94 @@ export function computeAnimeAiPatchMerge(
 
   // Merge extraEpisodes by matching (type + epNo) or position without touching watched/notes
   let extraUpdated = 0;
+  let extraDetailUpdated = 0;
   if (Array.isArray(rawPatch.extraEpisodes)) {
-    const nextExtras = (curr.extraEpisodes || []).map((ex) => ({
-      ...ex,
-      links: normalizeLinkList(ex),
-      notes: Array.isArray(ex.notes) ? [...ex.notes] : [],
-    }));
+    const nextExtras = (curr.extraEpisodes || []).map((ex) => {
+      const clonedDetails: Record<number, { title: string; intro: string; links: LinkItem[]; notes: string[] }> = {};
+      if (ex.episodeDetails && typeof ex.episodeDetails === 'object') {
+        Object.entries(ex.episodeDetails).forEach(([k, v]) => {
+          const num = Number(k);
+          if (!Number.isFinite(num) || !v || typeof v !== 'object') return;
+          clonedDetails[num] = {
+            title: typeof v.title === 'string' ? v.title : '',
+            intro: typeof v.intro === 'string' ? v.intro : '',
+            links: normalizeLinkList(v),
+            notes: Array.isArray(v.notes) ? [...v.notes] : [],
+          };
+        });
+      }
+      return {
+        ...ex,
+        links: normalizeLinkList(ex),
+        notes: Array.isArray(ex.notes) ? [...ex.notes] : [],
+        episodeDetails: clonedDetails,
+      };
+    });
+
+    const mergeExtraDetailsInto = (
+      detailsObj: Record<number, { title: string; intro: string; links: LinkItem[]; notes: string[] }>,
+      rawDetails: unknown,
+      isNewExtra: boolean
+    ): boolean => {
+      if (!Array.isArray(rawDetails)) return false;
+      let anyChanged = false;
+      rawDetails.forEach((dEntry) => {
+        if (!dEntry || typeof dEntry !== 'object') return;
+        const dObj = dEntry as Record<string, unknown>;
+        const dNo = Math.floor(Number(dObj.epNo));
+        if (!Number.isFinite(dNo) || dNo < 1) return;
+        const dTitle = cleanStr(dObj.title);
+        const dIntro = cleanStr(dObj.intro);
+        const dLinks = cleanPatchLinks(dObj.links);
+        if (!dTitle && !dIntro && dLinks.length === 0) return;
+
+        const existing = detailsObj[dNo];
+        if (existing) {
+          let rowChanged = false;
+          if (dTitle && (!existing.title || (overwrite && existing.title !== dTitle))) {
+            existing.title = dTitle;
+            rowChanged = true;
+          }
+          if (dIntro && (!existing.intro || (overwrite && existing.intro !== dIntro))) {
+            existing.intro = dIntro;
+            rowChanged = true;
+          }
+          if (dLinks.length > 0) {
+            if (existing.links.length === 0) {
+              existing.links = dLinks;
+              rowChanged = true;
+            } else if (overwrite && JSON.stringify(existing.links) !== JSON.stringify(dLinks)) {
+              existing.links = dLinks;
+              rowChanged = true;
+            } else if (!overwrite) {
+              const seen = new Set(existing.links.map((l) => l.url.trim()));
+              const add = dLinks.filter((l) => !seen.has(l.url.trim()));
+              if (add.length > 0) {
+                existing.links = [...existing.links, ...add];
+                rowChanged = true;
+              }
+            }
+          }
+          if (rowChanged) {
+            anyChanged = true;
+            extraDetailUpdated += 1;
+          }
+        } else {
+          detailsObj[dNo] = {
+            title: dTitle,
+            intro: dIntro,
+            links: dLinks,
+            notes: [],
+          };
+          anyChanged = true;
+          if (!isNewExtra || dTitle || dIntro || dLinks.length > 0) {
+            extraDetailUpdated += 1;
+          }
+        }
+      });
+      return anyChanged;
+    };
+
     rawPatch.extraEpisodes.forEach((entry, idx) => {
       if (!entry || typeof entry !== 'object') return;
       const obj = entry as Record<string, unknown>;
@@ -727,11 +832,22 @@ export function computeAnimeAiPatchMerge(
             }
           }
         }
+        if (mergeExtraDetailsInto(target.episodeDetails, obj.episodeDetails, false)) {
+          changed = true;
+        }
         if (changed) {
           extraUpdated += 1;
           changedCount += 1;
         }
-      } else if (incEpNo || incTitle || incDate || incLinks.length > 0) {
+      } else if (
+        incEpNo ||
+        incTitle ||
+        incDate ||
+        incLinks.length > 0 ||
+        (Array.isArray(obj.episodeDetails) && obj.episodeDetails.length > 0)
+      ) {
+        const detailsObj: Record<number, { title: string; intro: string; links: LinkItem[]; notes: string[] }> = {};
+        mergeExtraDetailsInto(detailsObj, obj.episodeDetails, true);
         nextExtras.push({
           type: incType,
           epNo: incEpNo || incType,
@@ -742,6 +858,7 @@ export function computeAnimeAiPatchMerge(
           adaptRange: incRange,
           links: incLinks,
           notes: [],
+          episodeDetails: detailsObj,
         });
         extraUpdated += 1;
         changedCount += 1;
@@ -757,7 +874,13 @@ export function computeAnimeAiPatchMerge(
   }
   const bits: string[] = [];
   if (epUpdated > 0) bits.push(`分集 ${epUpdated} 集`);
-  if (extraUpdated > 0) bits.push(`特典 ${extraUpdated} 条`);
+  if (extraUpdated > 0) {
+    bits.push(
+      extraDetailUpdated > 0
+        ? `特典 ${extraUpdated} 条（含 ${extraDetailUpdated} 集详情）`
+        : `特典 ${extraUpdated} 条`
+    );
+  }
   return {
     patch: out,
     summary:
