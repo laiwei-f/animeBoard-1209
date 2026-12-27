@@ -688,12 +688,12 @@ export async function searchKeenable(
     const title = typeof obj.title === 'string' ? obj.title.trim() : '';
     const link = typeof obj.url === 'string' ? obj.url.trim() : '';
     const rawSnippet = typeof obj.snippet === 'string' ? obj.snippet.replace(/\s+/g, ' ').trim() : '';
-    const snippet = rawSnippet.length > 360 ? `${rawSnippet.slice(0, 360)}...` : rawSnippet;
+    const snippet = rawSnippet.length > 1000 ? `${rawSnippet.slice(0, 1000)}...` : rawSnippet;
     const pubRaw = typeof obj.published_at === 'string' ? obj.published_at.trim() : '';
     const publishedAt = /^\d{4}-\d{2}-\d{2}/.test(pubRaw) ? pubRaw.slice(0, 10) : undefined;
     if (!title && !snippet) continue;
     items.push({ title, url: link, snippet, publishedAt });
-    if (items.length >= 8) break;
+    if (items.length >= 10) break;
   }
   return items;
 }
@@ -713,11 +713,11 @@ function buildSearchQueryFromTemplate(templateData: unknown, fallbackTitle?: str
   if (mainName) baseParts.push(mainName);
   if (jpTitle && jpTitle !== mainName) baseParts.push(jpTitle);
 
-  if (block === 'source') {
+  if (block === 'series_source_patch' || block === 'source') {
     if (type) baseParts.push(type);
-    baseParts.push('各卷 发售日期 标题');
+    baseParts.push('各卷 发售日期 标题 简介');
   } else {
-    baseParts.push('动画 播出日期 各话标题');
+    baseParts.push('动画 播出日期 各话标题 分集简介');
   }
   return baseParts.join(' ').trim();
 }
@@ -747,10 +747,10 @@ export async function requestAiPatchCompletion(
             return `[${i + 1}] ${r.title || '无标题'}${meta ? ` (${meta})` : ''}\n${r.snippet}`;
           });
           searchContext = [
-            '【联网搜索参考资料（来自 Keenable）】',
+            '【联网搜索辅助参考（来自 Keenable，摘要通常并不完整）】',
             ...lines,
             '',
-            '请优先依据上述搜索资料核对并填写日期、标题与简介；若资料中未提及且你不确定，请留空字符串 ""，不要编造。',
+            '使用说明：以上搜索摘要仅用于补充最新动态与核对关键日期/名称。请务必结合上述资料【与你自身已有的可靠知识】一起完整填写所有字段（包括每集的标题和简介、各卷的标题与发售日）。不要因为某集或某卷未出现在摘要里就留空！若资料与你的记忆冲突，以资料中更新更准的信息为准；仅当你完全不了解该条目时才留空字符串 ""。',
             '',
           ].join('\n');
         } else {
