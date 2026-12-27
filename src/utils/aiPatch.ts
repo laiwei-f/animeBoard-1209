@@ -118,7 +118,7 @@ export function parseAiPatchJson(raw: string): Record<string, unknown> {
   if (!text) {
     throw new Error('请先选择 JSON 文件或粘贴 AI 返回的内容');
   }
-  const fenceMatch = text.match(/^```(?:json|JSON)?\s*([\s\S]*?)\s*```$/);
+  const fenceMatch = text.match(/```(?:json|JSON)?\s*([\s\S]*?)\s*```/);
   if (fenceMatch) {
     text = fenceMatch[1].trim();
   }
@@ -126,7 +126,18 @@ export function parseAiPatchJson(raw: string): Record<string, unknown> {
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new Error('JSON 格式不正确，请确认复制完整且没有多余文字');
+    // Fallback: extract outermost { ... } when model wraps JSON with prose
+    const firstBrace = text.indexOf('{');
+    const lastBrace = text.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      try {
+        parsed = JSON.parse(text.slice(firstBrace, lastBrace + 1));
+      } catch {
+        throw new Error('JSON 格式不正确，请确认复制完整且没有多余文字');
+      }
+    } else {
+      throw new Error('JSON 格式不正确，请确认复制完整且没有多余文字');
+    }
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('JSON 顶层必须是对象格式 { ... }');
@@ -154,7 +165,24 @@ function cleanStr(val: unknown): string {
 
 function cleanOptionalDate(val: unknown): string {
   const s = cleanStr(val);
-  return s ? normalizePartialDate(s) : '';
+  if (!s) return '';
+  const norm = normalizePartialDate(s);
+  return /^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(norm) ? norm : '';
+}
+
+function cleanFullDate(val: unknown): string {
+  const norm = cleanOptionalDate(val);
+  return /^\d{4}-\d{2}-\d{2}$/.test(norm) ? norm : '';
+}
+
+function cleanTimeStr(val: unknown): string {
+  const s = cleanStr(val);
+  const m = s.match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return '';
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return '';
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
 
 export function buildSourceAiPatch(src: SeriesSource): SourceAiPatch {
@@ -536,8 +564,8 @@ export function computeAnimeAiPatchMerge(
   applyStr('seriesPartLabel', rawPatch.seriesPartLabel);
   applyStr('storyTimelineDesc', rawPatch.storyTimelineDesc);
   applyStr('spinoffAnchorNote', rawPatch.spinoffAnchorNote);
-  applyStr('startDate', rawPatch.startDate, normalizePartialDate);
-  applyStr('regularAirTime', rawPatch.regularAirTime);
+  applyStr('startDate', rawPatch.startDate, cleanFullDate);
+  applyStr('regularAirTime', rawPatch.regularAirTime, cleanTimeStr);
   applyStr('completedYear', rawPatch.completedYear);
   applyStr('completedMonth', rawPatch.completedMonth);
 
@@ -790,6 +818,9 @@ export function computeAnimeAiPatchMerge(
       return anyChanged;
     };
 
+    const normKey = (s: string) => s.trim().toLowerCase();
+    const matchedIndices = new Set<number>();
+
     rawPatch.extraEpisodes.forEach((entry, idx) => {
       if (!entry || typeof entry !== 'object') return;
       const obj = entry as Record<string, unknown>;
@@ -801,12 +832,32 @@ export function computeAnimeAiPatchMerge(
       const incCount = Math.max(1, Math.floor(Number(obj.count) || 1));
       const incLinks = cleanPatchLinks(obj.links);
 
-      const matchIdx = nextExtras.findIndex(
-        (ex, i) => (incEpNo && ex.type === incType && ex.epNo === incEpNo) || (!incEpNo && i === idx)
-      );
+      // Pass 1: exact match on (type + epNo)
+      let matchIdx = incEpNo
+        ? nextExtras.findIndex(
+            (ex, i) =>
+              !matchedIndices.has(i) &&
+              Boolean(ex.epNo?.trim()) &&
+              normKey(ex.type) === normKey(incType) &&
+              ex.epNo.trim() === incEpNo
+          )
+        : -1;
+      // Pass 2: positional fallback when incoming or existing epNo is blank
+      if (matchIdx === -1 && idx < nextExtras.length && !matchedIndices.has(idx)) {
+        const atPos = nextExtras[idx];
+        if (!incEpNo || (!atPos.epNo?.trim() && normKey(atPos.type) === normKey(incType))) {
+          matchIdx = idx;
+        }
+      }
+
       if (matchIdx !== -1) {
+        matchedIndices.add(matchIdx);
         const target = nextExtras[matchIdx];
         let changed = false;
+        if (incEpNo && !target.epNo?.trim()) {
+          target.epNo = incEpNo;
+          changed = true;
+        }
         if (incTitle && (!target.title || (overwrite && target.title !== incTitle))) {
           target.title = incTitle;
           changed = true;
@@ -851,18 +902,21 @@ export function computeAnimeAiPatchMerge(
       ) {
         const detailsObj: Record<number, { title: string; intro: string; links: LinkItem[]; notes: string[] }> = {};
         mergeExtraDetailsInto(detailsObj, obj.episodeDetails, true);
-        nextExtras.push({
+        const maxDetailIdx = Object.keys(detailsObj).reduce((mx, k) => Math.max(mx, Number(k) + 1), 0);
+        const newCount = Math.max(incCount, Math.min(100, maxDetailIdx));
+        const newIdx = nextExtras.push({
           type: incType,
           epNo: incEpNo || incType,
           title: incTitle,
           airDate: incDate,
-          count: incCount,
+          count: newCount,
           watched: 0,
           adaptRange: incRange,
           links: incLinks,
           notes: [],
           episodeDetails: detailsObj,
-        });
+        }) - 1;
+        matchedIndices.add(newIdx);
         extraUpdated += 1;
         changedCount += 1;
       }

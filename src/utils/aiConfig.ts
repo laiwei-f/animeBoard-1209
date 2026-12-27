@@ -646,7 +646,20 @@ export async function callAiRaw(config: AiApiConfig, promptText: string, timeout
   const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
   const first = choices[0] as Record<string, unknown> | undefined;
   const message = first?.message as Record<string, unknown> | undefined;
-  const text = typeof message?.content === 'string' ? message.content.trim() : '';
+  const rawContent = message?.content;
+  const text = (
+    typeof rawContent === 'string'
+      ? rawContent
+      : Array.isArray(rawContent)
+        ? rawContent
+            .map((part) =>
+              part && typeof part === 'object' && typeof (part as Record<string, unknown>).text === 'string'
+                ? ((part as Record<string, unknown>).text as string)
+                : ''
+            )
+            .join('')
+        : ''
+  ).trim();
   if (!text) {
     throw new Error('AI 未返回有效内容，请重试或换个模型');
   }

@@ -2665,7 +2665,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
             regularAirTime,
             cycle,
             startEp,
-            totalEp: Math.max(1, Number(firstSegTotalEp) || 12),
+            totalEp: isCompleted ? Math.max(1, Number(firstSegTotalEp) || 12) : computedTotalEp,
             voiceActors,
             links,
             episodes: preservedEpisodes,
@@ -2690,7 +2690,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                 regularAirTime,
                 cycle,
                 startEp,
-                totalEp: Math.max(1, Number(firstSegTotalEp) || 12),
+                totalEp: isCompleted ? Math.max(1, Number(firstSegTotalEp) || 12) : computedTotalEp,
                 voiceActors,
                 links,
                 episodes: preservedEpisodes,
@@ -2713,7 +2713,9 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
             if (p.startDate !== undefined) setStartDate(p.startDate);
             if (p.regularAirTime !== undefined) setRegularAirTime(p.regularAirTime);
             if (p.cycle !== undefined) setCycle(p.cycle);
-            if (p.totalEp !== undefined) setFirstSegTotalEp(p.totalEp);
+            if (p.totalEp !== undefined && (isCompleted || knownPartsTotal === 0)) {
+              setFirstSegTotalEp(p.totalEp);
+            }
             if (p.voiceActors !== undefined) setVoiceActors(p.voiceActors);
             if (p.links !== undefined) setLinks(p.links);
             if (p.episodes !== undefined) setPreservedEpisodes(p.episodes);
