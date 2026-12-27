@@ -448,7 +448,8 @@ export function buildAnimeAiPatch(state: AnimeFormPatchState): AnimeAiPatch {
     const detailMap = ex.episodeDetails || {};
     const episodeDetails: AnimeAiPatchExtraDetail[] = [];
     for (let i = 1; i <= cnt; i++) {
-      const found = detailMap[i];
+      // Internal extraEpisodes.episodeDetails is keyed by 0-based subIdx
+      const found = detailMap[i - 1];
       episodeDetails.push({
         epNo: i,
         title: found?.title || '',
@@ -471,7 +472,7 @@ export function buildAnimeAiPatch(state: AnimeFormPatchState): AnimeAiPatch {
   return {
     _block: 'anime_patch',
     _guide:
-      '请根据番剧名称补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、animeId、epNo；2) startDate 填写 YYYY-MM-DD，regularAirTime 填写 HH:mm；3) entryKind 仅限 main/spinoff/sub_spinoff/movie；4) voiceActors 为中文声优名数组；5) episodes 填写正篇每集标题和简洁中文简介；6) extraEpisodes 为 OVA/OAD/SP/特别篇，请在 episodeDetails 中按 epNo(1~count) 填写每一集的 title 和简洁中文 intro（若已知该作品还有未列出的 OVA/OAD/SP/特别篇也可补充）；7) 不确定的字段留空 ""，不要编造。',
+      '请根据番剧名称补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、animeId、epNo；2) startDate 填写 YYYY-MM-DD，regularAirTime 填写 HH:mm；3) entryKind 仅限 main/spinoff/sub_spinoff/movie；4) voiceActors 为中文声优名数组；5) episodes 填写正篇每集标题和简洁中文简介；6) extraEpisodes 为 OVA/OAD/SP/特别篇，请在 episodeDetails 中按 epNo(1~count) 填写每一集的真实 title 和简洁中文剧情 intro（若已知该作品还有未列出的 OVA/OAD/SP/特别篇也可补充）；7) 不确定或查不到的字段请留空 ""，不要编造，也不要填「OVA第2期第1话」这类无意义占位词。',
     animeId: state.animeId || '',
     title: state.title || '',
     seriesName: state.seriesName || '',
@@ -735,12 +736,14 @@ export function computeAnimeAiPatchMerge(
         const dObj = dEntry as Record<string, unknown>;
         const dNo = Math.floor(Number(dObj.epNo));
         if (!Number.isFinite(dNo) || dNo < 1) return;
+        // Internal extraEpisodes.episodeDetails is keyed by 0-based subIdx
+        const subIdx = dNo - 1;
         const dTitle = cleanStr(dObj.title);
         const dIntro = cleanStr(dObj.intro);
         const dLinks = cleanPatchLinks(dObj.links);
         if (!dTitle && !dIntro && dLinks.length === 0) return;
 
-        const existing = detailsObj[dNo];
+        const existing = detailsObj[subIdx];
         if (existing) {
           let rowChanged = false;
           if (dTitle && (!existing.title || (overwrite && existing.title !== dTitle))) {
@@ -772,7 +775,7 @@ export function computeAnimeAiPatchMerge(
             extraDetailUpdated += 1;
           }
         } else {
-          detailsObj[dNo] = {
+          detailsObj[subIdx] = {
             title: dTitle,
             intro: dIntro,
             links: dLinks,
