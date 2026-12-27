@@ -2670,6 +2670,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
             links,
             episodes: preservedEpisodes,
             extraEpisodes,
+            seriesSources,
           })}
           saveHint="已看进度、个人笔记与封面不会被改动。"
           onApplyPatch={(parsed, opts) => {
@@ -2695,6 +2696,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                 links,
                 episodes: preservedEpisodes,
                 extraEpisodes,
+                seriesSources,
               },
               parsed,
               opts

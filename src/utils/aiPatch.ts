@@ -10,7 +10,14 @@ import type {
 } from '../types';
 import { normalizePartialDate } from './date';
 import { normalizeLinkList } from './links';
-import { normalizeVolumes, readKindTotal, VOL_KINDS } from './series';
+import {
+  buildRangeTextFromPicked,
+  filterPickedVolEntries,
+  getVolEntries,
+  normalizeVolumes,
+  readKindTotal,
+  VOL_KINDS,
+} from './series';
 
 export interface SourceAiPatchVolume {
   kind: VolKind;
@@ -450,6 +457,24 @@ export interface AnimeFormPatchState {
   links: LinkItem[];
   episodes: AnimeItem['episodes'];
   extraEpisodes: ExtraEpisode[];
+  seriesSources?: SeriesSource[];
+}
+
+function hasPickedAdaptVolumes(ex: Pick<ExtraEpisode, 'adaptedVolumeIds' | 'adaptedVolumes'>): boolean {
+  return (
+    (Array.isArray(ex.adaptedVolumeIds) && ex.adaptedVolumeIds.length > 0) ||
+    (Array.isArray(ex.adaptedVolumes) && ex.adaptedVolumes.length > 0)
+  );
+}
+
+function resolveExtraAdaptRange(ex: ExtraEpisode, sources?: SeriesSource[]): string {
+  const manual = (ex.adaptRange || '').trim();
+  if (manual) return manual;
+  if (!hasPickedAdaptVolumes(ex) || !Array.isArray(sources) || sources.length === 0) return '';
+  const src = sources.find((s) => s.id === ex.adaptSourceId);
+  if (!src) return '';
+  const picked = filterPickedVolEntries(getVolEntries(src), ex.adaptedVolumeIds, ex.adaptedVolumes);
+  return buildRangeTextFromPicked(picked);
 }
 
 export function buildAnimeAiPatch(state: AnimeFormPatchState): AnimeAiPatch {
@@ -491,7 +516,7 @@ export function buildAnimeAiPatch(state: AnimeFormPatchState): AnimeAiPatch {
       title: ex.title || '',
       airDate: ex.airDate || '',
       count: cnt,
-      adaptRange: ex.adaptRange || '',
+      adaptRange: resolveExtraAdaptRange(ex, state.seriesSources),
       links: normalizeLinkList(ex),
       episodeDetails,
     };
@@ -866,7 +891,9 @@ export function computeAnimeAiPatchMerge(
           target.airDate = incDate;
           changed = true;
         }
-        if (incRange && (!target.adaptRange || (overwrite && target.adaptRange !== incRange))) {
+        const hasExistingAdapt =
+          Boolean(target.adaptRange?.trim()) || hasPickedAdaptVolumes(target);
+        if (incRange && (!hasExistingAdapt || (overwrite && target.adaptRange !== incRange))) {
           target.adaptRange = incRange;
           changed = true;
         }
