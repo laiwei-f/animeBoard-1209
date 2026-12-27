@@ -789,6 +789,16 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                     className="w-full px-2.5 py-1.5 bg-white border border-zinc-200 rounded-lg focus:outline-none focus:border-indigo-400"
                   />
                 </label>
+                <label className="space-y-1">
+                  <span className="text-zinc-500">时间线 / 剧情简述</span>
+                  <input
+                    type="text"
+                    value={storyTimelineDesc}
+                    onChange={(e) => setStoryTimelineDesc(e.target.value)}
+                    placeholder="如：安兹建立魔导国之后的剧情"
+                    className="w-full px-2.5 py-1.5 bg-white border border-zinc-200 rounded-lg focus:outline-none focus:border-indigo-400"
+                  />
+                </label>
               </div>
 
               {/* Voice Actor Tags Editor */}
@@ -870,7 +880,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                     <GitBranch className="w-3.5 h-3.5 text-violet-600" />
                     <span>外传时间线与衍生锚点配置</span>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <label className="space-y-1">
                       <span className="text-zinc-600">外传关联类型</span>
                       <select
@@ -892,16 +902,6 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                         value={spinoffAnchorNote}
                         onChange={(e) => setSpinoffAnchorNote(e.target.value)}
                         placeholder="如：发生在本篇第1季第10集前后"
-                        className="w-full px-2.5 py-1.5 border border-violet-200/80 rounded-lg bg-white focus:outline-none focus:border-violet-400"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-zinc-600">时间线补充描述</span>
-                      <input
-                        type="text"
-                        value={storyTimelineDesc}
-                        onChange={(e) => setStoryTimelineDesc(e.target.value)}
-                        placeholder="观看顺序建议…"
                         className="w-full px-2.5 py-1.5 border border-violet-200/80 rounded-lg bg-white focus:outline-none focus:border-violet-400"
                       />
                     </label>
