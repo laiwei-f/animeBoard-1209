@@ -800,6 +800,7 @@ export async function requestAiPatchCompletion(
     '1. 仅返回补全后的合法 JSON 对象，不要附加任何说明文字。',
     '2. 不要修改 _block、sourceId、animeId、kind、volNo、epNo。',
     '3. 不确定的日期、标题或简介请保留空字符串 ""，不要编造。',
+    '4. 数组中的每一集、每一卷及每条 OVA/OAD/SP/特别篇的 episodeDetails（epNo 1~count）都必须逐项完整补全，不要偷懒只填第 1 集或省略后续集数；若条目较多，请将每条简介精简为 1~2 句以确保全部填完。',
     '',
     ...(searchContext ? [searchContext] : []),
     templateJson,

@@ -525,7 +525,7 @@ export function buildAnimeAiPatch(state: AnimeFormPatchState): AnimeAiPatch {
   return {
     _block: 'anime_patch',
     _guide:
-      '请根据番剧名称补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、animeId、epNo；2) startDate 填写 YYYY-MM-DD，regularAirTime 填写 HH:mm；3) entryKind 仅限 main/spinoff/sub_spinoff/movie；4) voiceActors 为中文声优名数组；5) episodes 填写正篇每集标题和简洁中文简介；6) extraEpisodes 为 OVA/OAD/SP/特别篇，请在 episodeDetails 中按 epNo(1~count) 填写每一集的真实 title 和简洁中文剧情 intro（若已知该作品还有未列出的 OVA/OAD/SP/特别篇也可补充）；7) 不确定或查不到的字段请留空 ""，不要编造，也不要填「OVA第2期第1话」这类无意义占位词。',
+      '请根据番剧名称补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、animeId、epNo；2) startDate 填写 YYYY-MM-DD，regularAirTime 填写 HH:mm；3) entryKind 仅限 main/spinoff/sub_spinoff/movie；4) voiceActors 为中文声优名数组；5) episodes 填写正篇每集标题和简洁中文简介；6) extraEpisodes 为 OVA/OAD/SP/特别篇，请在 episodeDetails 中按 epNo(1~count) 完整逐集填写全部 count 集的真实 title 和简洁中文剧情 intro，严禁偷懒只填第1集就省略或留空后续集数（若某集数较多请把每集简介精简为 1~2 句以确保全部填完；若已知还有未列出的特典也可补充）；7) 不确定或查不到的字段请留空 ""，不要编造，也不要填「OVA第2期第1话」这类无意义占位词。',
     animeId: state.animeId || '',
     title: state.title || '',
     seriesName: state.seriesName || '',
@@ -998,6 +998,7 @@ export interface AiPatchExtraDiff {
   newCount?: number;
   fields: AiPatchFieldDiff[];
   details: AiPatchEpisodeDiff[];
+  skippedDetailCount?: number;
 }
 
 export interface AiPatchVolumeDiff {
@@ -1015,6 +1016,9 @@ export interface AiPatchPreview {
   extras: AiPatchExtraDiff[];
   extraDetailCount: number;
   volumes: AiPatchVolumeDiff[];
+  skippedDetailCount?: number;
+  skippedEpCount?: number;
+  skippedVolCount?: number;
   error?: string;
 }
 
@@ -1307,6 +1311,7 @@ export function buildAiPatchPreview(
     if (ep && typeof ep.epNo === 'number') epMap.set(ep.epNo, ep);
   });
   const episodes: AiPatchEpisodeDiff[] = [];
+  let skippedEpCount = 0;
   if (Array.isArray(rawPatch.episodes)) {
     rawPatch.episodes.forEach((entry) => {
       if (!entry || typeof entry !== 'object') return;
@@ -1323,6 +1328,12 @@ export function buildAiPatchPreview(
       push(diffLinksField('链接', cur?.links, obj.links, overwrite));
       if (fields.length > 0) {
         episodes.push({ epNo, isNew: !cur, fields });
+      } else if (!overwrite && cur) {
+        const wouldReplace =
+          Boolean(diffStrField('标题', cur.title, obj.title, true)) ||
+          Boolean(diffStrField('简介', cur.intro, obj.intro, true)) ||
+          Boolean(diffLinksField('链接', cur.links, obj.links, true));
+        if (wouldReplace) skippedEpCount += 1;
       }
     });
     episodes.sort((a, b) => a.epNo - b.epNo);
@@ -1377,6 +1388,7 @@ export function buildAiPatchPreview(
         const curDetailMap = new Map<number, AnimeAiPatchExtraDetail>();
         (cur.episodeDetails || []).forEach((d) => curDetailMap.set(d.epNo, d));
         const details: AiPatchEpisodeDiff[] = [];
+        let skippedDetailCount = 0;
         if (Array.isArray(obj.episodeDetails)) {
           obj.episodeDetails.forEach((dEntry) => {
             if (!dEntry || typeof dEntry !== 'object') return;
@@ -1393,11 +1405,17 @@ export function buildAiPatchPreview(
             dPush(diffLinksField('链接', curD?.links, dObj.links, overwrite));
             if (dFields.length > 0) {
               details.push({ epNo: dNo, fields: dFields });
+            } else if (!overwrite && curD) {
+              const wouldReplace =
+                Boolean(diffStrField('标题', curD.title, dObj.title, true)) ||
+                Boolean(diffStrField('简介', curD.intro, dObj.intro, true)) ||
+                Boolean(diffLinksField('链接', curD.links, dObj.links, true));
+              if (wouldReplace) skippedDetailCount += 1;
             }
           });
           details.sort((a, b) => a.epNo - b.epNo);
         }
-        if (fields.length > 0 || details.length > 0) {
+        if (fields.length > 0 || details.length > 0 || skippedDetailCount > 0) {
           extraDetailCount += details.length;
           extras.push({
             type: cur.type || incType,
@@ -1406,6 +1424,7 @@ export function buildAiPatchPreview(
             isNew: false,
             fields,
             details,
+            skippedDetailCount,
           });
         }
       } else {
@@ -1461,14 +1480,20 @@ export function buildAiPatchPreview(
     });
   }
 
+  const skippedDetailCount = extras.reduce((acc, ex) => acc + (ex.skippedDetailCount || 0), 0);
+  const changedExtrasCount = extras.filter(
+    (ex) => ex.isNew || ex.fields.length > 0 || ex.details.length > 0
+  ).length;
   return {
     block: 'anime_patch',
-    totalChanges: basicFields.length + episodes.length + extras.length,
+    totalChanges: basicFields.length + episodes.length + changedExtrasCount,
     basicFields,
     episodes,
     extras,
     extraDetailCount,
     volumes: [],
+    skippedDetailCount,
+    skippedEpCount,
   };
 }
 

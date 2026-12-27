@@ -1304,12 +1304,25 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                             {isWatched ? <Check className="w-3 h-3 inline" /> : '未看'}
                           </button>
                         </div>
-                        {(info?.intro || info?.title || hasContent) && (
+                        {(info?.title || info?.intro || hasContent) && (
                           <div
-                            className="mt-1 text-[11px] text-zinc-500 truncate"
-                            title={info?.intro || info?.title || undefined}
+                            className="mt-1.5 space-y-0.5"
+                            title={[info?.title, info?.intro].filter(Boolean).join('\n') || undefined}
                           >
-                            {info?.intro || info?.title || '已录详情'}
+                            {info?.title && (
+                              <div className="text-[11px] font-medium text-zinc-800 truncate leading-snug">
+                                {info.title}
+                              </div>
+                            )}
+                            {info?.intro ? (
+                              <div className="text-[10px] text-zinc-500 line-clamp-2 leading-[1.35]">
+                                {info.intro}
+                              </div>
+                            ) : !info?.title ? (
+                              <div className="text-[10px] text-zinc-400 truncate">
+                                已录详情
+                              </div>
+                            ) : null}
                           </div>
                         )}
                       </div>
@@ -1459,12 +1472,25 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                                       {isWatched ? <Check className="w-3 h-3 inline" /> : '未看'}
                                     </button>
                                   </div>
-                                  {(detail.intro || detail.title || hasContent) && (
+                                  {(detail.title || detail.intro || hasContent) && (
                                     <div
-                                      className="mt-1 text-[11px] text-zinc-500 truncate"
-                                      title={detail.intro || detail.title || undefined}
+                                      className="mt-1.5 space-y-0.5"
+                                      title={[detail.title, detail.intro].filter(Boolean).join('\n') || undefined}
                                     >
-                                      {detail.intro || detail.title || '已录详情'}
+                                      {detail.title && (
+                                        <div className="text-[11px] font-medium text-zinc-800 truncate leading-snug">
+                                          {detail.title}
+                                        </div>
+                                      )}
+                                      {detail.intro ? (
+                                        <div className="text-[10px] text-zinc-500 line-clamp-2 leading-[1.35]">
+                                          {detail.intro}
+                                        </div>
+                                      ) : !detail.title ? (
+                                        <div className="text-[10px] text-zinc-400 truncate">
+                                          已录详情
+                                        </div>
+                                      ) : null}
                                     </div>
                                   )}
                                 </div>

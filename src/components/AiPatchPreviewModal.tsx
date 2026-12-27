@@ -245,6 +245,33 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
           </div>
         )}
 
+        {!overwrite &&
+          ((preview.skippedDetailCount || 0) > 0 || (preview.skippedEpCount || 0) > 0) && (
+            <div className="px-5 py-2 bg-amber-50/90 border-b border-amber-200/80 flex items-center justify-between gap-3 flex-wrap shrink-0">
+              <span className="text-[11px] text-amber-900">
+                另有{' '}
+                {[
+                  (preview.skippedEpCount || 0) > 0
+                    ? `正篇 ${preview.skippedEpCount} 集`
+                    : '',
+                  (preview.skippedDetailCount || 0) > 0
+                    ? `特典 ${preview.skippedDetailCount} 集详情`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join('、')}{' '}
+                因为<strong>本地已有文字</strong>而被跳过未显示（若之前导入过错位或占位内容，可覆盖更新）。
+              </span>
+              <button
+                type="button"
+                onClick={() => onToggleOverwrite(true)}
+                className="px-2.5 py-1 rounded-md bg-amber-600 text-white hover:bg-amber-700 text-[11px] font-medium shrink-0 transition-colors"
+              >
+                开启覆盖并查看全部
+              </button>
+            </div>
+          )}
+
         {/* Body: Left Hierarchy Sidebar + Right Full Detail Area */}
         <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
           {preview.totalChanges > 0 && !preview.error && (
@@ -331,10 +358,27 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
                             </span>
                             <span
                               className={`text-[10px] font-mono-num shrink-0 ${
-                                ex.isNew ? 'text-emerald-600 font-semibold' : 'text-zinc-400'
+                                ex.isNew
+                                  ? 'text-emerald-600 font-semibold'
+                                  : (ex.skippedDetailCount || 0) > 0 && ex.details.length > 0
+                                    ? 'text-amber-700'
+                                    : 'text-zinc-400'
                               }`}
+                              title={
+                                (ex.skippedDetailCount || 0) > 0
+                                  ? `已显示 ${ex.details.length} 集，另有 ${ex.skippedDetailCount} 集因本地已有文字未覆盖`
+                                  : undefined
+                              }
                             >
-                              {ex.isNew ? '新' : ex.details.length > 0 ? `${ex.details.length}集` : `${ex.fields.length}项`}
+                              {ex.isNew
+                                ? '新'
+                                : ex.details.length > 0
+                                  ? (ex.skippedDetailCount || 0) > 0
+                                    ? `${ex.details.length}+${ex.skippedDetailCount}`
+                                    : `${ex.details.length}集`
+                                  : (ex.skippedDetailCount || 0) > 0
+                                    ? `跳过${ex.skippedDetailCount}`
+                                    : `${ex.fields.length}项`}
                             </span>
                           </button>
                         );
@@ -540,6 +584,21 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
                                       <FullFieldRow field={f} />
                                     </div>
                                   ))}
+                                </div>
+                              )}
+
+                              {(ex.skippedDetailCount || 0) > 0 && !overwrite && (
+                                <div className="rounded-lg bg-amber-50/70 border border-amber-200/70 px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+                                  <span className="text-[11px] text-amber-800">
+                                    这条特典另有 <strong>{ex.skippedDetailCount} 集</strong> 因为本地已有文字而被跳过，未显示在下方。
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => onToggleOverwrite(true)}
+                                    className="text-[11px] font-medium text-amber-900 underline hover:text-amber-950 shrink-0"
+                                  >
+                                    开启覆盖查看对比
+                                  </button>
                                 </div>
                               )}
 
