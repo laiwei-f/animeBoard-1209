@@ -1,8 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  Code2,
   Copy,
   Download,
+  Eye,
   Loader2,
   ShieldCheck,
   SlidersHorizontal,
@@ -20,7 +22,12 @@ import {
   requestAiPatchCompletion,
   saveAiConfigStore,
 } from '../utils/aiConfig';
-import { downloadAiPatchJson, parseAiPatchJson } from '../utils/aiPatch';
+import {
+  buildAiPatchPreview,
+  downloadAiPatchJson,
+  parseAiPatchJson,
+} from '../utils/aiPatch';
+import { AiPatchPreviewView } from './AiPatchPreviewView';
 import { AiSettingsModal } from './AiSettingsModal';
 
 interface AiPatchModalProps {
@@ -60,8 +67,8 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
   const [aiGeneratedNotice, setAiGeneratedNotice] = useState(false);
   const [aiSearchCount, setAiSearchCount] = useState(0);
   const [aiSearchWarning, setAiSearchWarning] = useState('');
+  const [viewMode, setViewMode] = useState<'preview' | 'raw'>('raw');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const dragDepthRef = useRef(0);
   const downloadTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -79,7 +86,7 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
       setAiGeneratedNotice(false);
       setAiSearchCount(0);
       setAiSearchWarning('');
-      dragDepthRef.current = 0;
+      setViewMode('raw');
       void loadAiConfigStore().then((store) => {
         setAiStore(store);
         setAiCfg(getActiveAiProfile(store));
@@ -92,6 +99,43 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
       }
     };
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const preventNav = (e: DragEvent) => {
+      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+        e.preventDefault();
+      }
+    };
+    const clearDrag = () => setIsDragging(false);
+    window.addEventListener('dragover', preventNav);
+    window.addEventListener('drop', preventNav);
+    window.addEventListener('drop', clearDrag);
+    window.addEventListener('dragend', clearDrag);
+    return () => {
+      window.removeEventListener('dragover', preventNav);
+      window.removeEventListener('drop', preventNav);
+      window.removeEventListener('drop', clearDrag);
+      window.removeEventListener('dragend', clearDrag);
+    };
+  }, [open]);
+
+  const parsedPreview = useMemo(() => {
+    const trimmed = pasteText.trim();
+    if (!trimmed) return { preview: null, parseError: '' };
+    try {
+      const parsed = parseAiPatchJson(trimmed);
+      return {
+        preview: buildAiPatchPreview(templateData, parsed, { overwrite }),
+        parseError: '',
+      };
+    } catch (err) {
+      return {
+        preview: null,
+        parseError: err instanceof Error ? err.message : 'JSON 格式不正确',
+      };
+    }
+  }, [pasteText, templateData, overwrite]);
 
   if (!open) return null;
 
@@ -140,6 +184,12 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
       setAiSearchCount(0);
       setAiSearchWarning('');
       setErrorMsg('');
+      try {
+        parseAiPatchJson(text);
+        setViewMode('preview');
+      } catch {
+        setViewMode('raw');
+      }
     } catch {
       setErrorMsg('读取文件失败，请重试');
     }
@@ -152,35 +202,55 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
     await loadDroppedOrSelectedFile(file);
   };
 
+  const isFileDrag = (e: React.DragEvent): boolean => {
+    const types = e.dataTransfer?.types;
+    if (!types) return false;
+    return Array.from(types).includes('Files');
+  };
+
   const handleDragEnter = (e: React.DragEvent) => {
+    if (!isFileDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
-    dragDepthRef.current += 1;
     if (!isDragging) setIsDragging(true);
   };
 
   const handleDragOver = (e: React.DragEvent) => {
+    if (!isFileDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     if (e.dataTransfer) {
       e.dataTransfer.dropEffect = 'copy';
     }
+    if (!isDragging) setIsDragging(true);
   };
 
   const handleDragLeave = (e: React.DragEvent) => {
-    e.preventDefault();
     e.stopPropagation();
-    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) setIsDragging(false);
+    const related = e.relatedTarget as Node | null;
+    if (related && e.currentTarget.contains(related)) return;
+    setIsDragging(false);
   };
 
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    dragDepthRef.current = 0;
     setIsDragging(false);
-    const file = e.dataTransfer?.files?.[0];
-    if (!file) return;
+    const dt = e.dataTransfer;
+    let file: File | null | undefined = dt?.files?.[0];
+    if (!file && dt?.items) {
+      for (let i = 0; i < dt.items.length; i++) {
+        const item = dt.items[i];
+        if (item.kind === 'file') {
+          file = item.getAsFile();
+          if (file) break;
+        }
+      }
+    }
+    if (!file) {
+      setErrorMsg('未读取到拖入的文件（若在桌面端遇到拦截，请先点击「选择 JSON 文件」或重新打包 EXE）');
+      return;
+    }
     await loadDroppedOrSelectedFile(file);
   };
 
@@ -236,6 +306,12 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
       setAiGeneratedNotice(true);
       setAiSearchCount(searchCount);
       setAiSearchWarning(searchWarning || '');
+      try {
+        parseAiPatchJson(text);
+        setViewMode('preview');
+      } catch {
+        setViewMode('raw');
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'AI 生成失败，请检查接口配置或网络代理');
     } finally {
@@ -254,8 +330,21 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-white border border-zinc-200 rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={(e) => void handleDrop(e)}
+        className={`relative bg-white border rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh] transition-colors ${
+          isDragging ? 'border-indigo-500 ring-2 ring-indigo-500/20' : 'border-zinc-200'
+        }`}
       >
+        {isDragging && (
+          <div className="pointer-events-none absolute inset-0 z-30 rounded-2xl border-2 border-dashed border-indigo-500 bg-indigo-50/90 backdrop-blur-[1px] flex flex-col items-center justify-center gap-2 text-indigo-700">
+            <Upload className="w-8 h-8" />
+            <span className="text-sm font-semibold">松开鼠标以载入 JSON 文件</span>
+            <span className="text-[11px] text-indigo-600/80">支持 .json / .txt 补全结果文件</span>
+          </div>
+        )}
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-zinc-200 flex items-center justify-between bg-gradient-to-r from-indigo-50/70 via-white to-violet-50/60">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -417,6 +506,41 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
                 )}
               </div>
               <div className="flex items-center gap-2">
+                {pasteText.trim() && (
+                  <div className="inline-flex items-center rounded-lg border border-zinc-200 bg-zinc-100/80 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('preview')}
+                      disabled={!parsedPreview.preview}
+                      title={parsedPreview.parseError || '直观查看本次新增与更新的内容'}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                        viewMode === 'preview' && parsedPreview.preview
+                          ? 'bg-white text-zinc-900 shadow-2xs'
+                          : 'text-zinc-600 hover:text-zinc-900'
+                      }`}
+                    >
+                      <Eye className="w-3 h-3" />
+                      变更预览
+                      {parsedPreview.preview && parsedPreview.preview.totalChanges > 0 && (
+                        <span className="font-mono-num text-[10px] text-indigo-600">
+                          {parsedPreview.preview.totalChanges}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('raw')}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
+                        viewMode === 'raw' || !parsedPreview.preview
+                          ? 'bg-white text-zinc-900 shadow-2xs'
+                          : 'text-zinc-600 hover:text-zinc-900'
+                      }`}
+                    >
+                      <Code2 className="w-3 h-3" />
+                      原始 JSON
+                    </button>
+                  </div>
+                )}
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -435,33 +559,21 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
               </div>
             </div>
 
-            <div
-              onDragEnter={handleDragEnter}
-              onDragOver={handleDragOver}
-              onDragLeave={handleDragLeave}
-              onDrop={(e) => void handleDrop(e)}
-              className="relative rounded-xl"
-            >
-              <textarea
-                value={pasteText}
-                onChange={(e) => {
-                  setPasteText(e.target.value);
-                  if (loadedFileName) setLoadedFileName('');
-                  if (errorMsg) setErrorMsg('');
-                }}
-                placeholder="直接拖入 JSON 文件，或粘贴 AI 返回的内容（支持带 ```json 代码块）..."
-                rows={8}
-                className={`w-full px-3 py-2.5 rounded-xl border font-mono-num text-[11px] leading-relaxed focus:outline-none resize-y transition-colors ${
-                  isDragging
-                    ? 'border-indigo-500 border-dashed bg-indigo-50/70'
-                    : 'border-zinc-200 bg-white focus:border-indigo-500'
-                }`}
-              />
-              {isDragging && (
-                <div className="pointer-events-none absolute inset-0 rounded-xl border-2 border-dashed border-indigo-500 bg-indigo-50/85 backdrop-blur-[1px] flex flex-col items-center justify-center gap-1.5 text-indigo-700">
-                  <Upload className="w-6 h-6" />
-                  <span className="text-xs font-semibold">松开鼠标以载入 JSON 文件</span>
-                </div>
+            <div className="relative rounded-xl">
+              {viewMode === 'preview' && parsedPreview.preview ? (
+                <AiPatchPreviewView preview={parsedPreview.preview} overwrite={overwrite} />
+              ) : (
+                <textarea
+                  value={pasteText}
+                  onChange={(e) => {
+                    setPasteText(e.target.value);
+                    if (loadedFileName) setLoadedFileName('');
+                    if (errorMsg) setErrorMsg('');
+                  }}
+                  placeholder="直接拖入 JSON 文件到窗口任意位置，或粘贴 AI 返回的内容（支持带 ```json 代码块）..."
+                  rows={8}
+                  className="w-full px-3 py-2.5 rounded-xl border border-zinc-200 bg-white focus:border-indigo-500 font-mono-num text-[11px] leading-relaxed focus:outline-none resize-y transition-colors"
+                />
               )}
             </div>
 

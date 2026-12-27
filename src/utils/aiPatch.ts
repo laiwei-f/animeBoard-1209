@@ -947,3 +947,501 @@ export function computeAnimeAiPatchMerge(
     changedCount,
   };
 }
+
+export type AiPatchChangeKind = 'add' | 'replace' | 'append';
+
+export interface AiPatchFieldDiff {
+  label: string;
+  kind: AiPatchChangeKind;
+  oldValue?: string;
+  newValue: string;
+}
+
+export interface AiPatchEpisodeDiff {
+  epNo: number;
+  isNew?: boolean;
+  fields: AiPatchFieldDiff[];
+}
+
+export interface AiPatchExtraDiff {
+  type: string;
+  epNo: string;
+  label: string;
+  isNew: boolean;
+  newCount?: number;
+  fields: AiPatchFieldDiff[];
+  details: AiPatchEpisodeDiff[];
+}
+
+export interface AiPatchVolumeDiff {
+  kind: VolKind;
+  volNo: number;
+  isNew: boolean;
+  fields: AiPatchFieldDiff[];
+}
+
+export interface AiPatchPreview {
+  block: 'anime_patch' | 'series_source_patch' | 'unknown';
+  totalChanges: number;
+  basicFields: AiPatchFieldDiff[];
+  episodes: AiPatchEpisodeDiff[];
+  extras: AiPatchExtraDiff[];
+  extraDetailCount: number;
+  volumes: AiPatchVolumeDiff[];
+  error?: string;
+}
+
+const ENTRY_KIND_LABELS: Record<string, string> = {
+  main: '正传',
+  spinoff: '外传/衍生',
+  sub_spinoff: '二级衍生',
+  movie: '剧场版',
+};
+
+function formatLinksShort(links: LinkItem[]): string {
+  return links.map((l) => (l.label ? `${l.label} (${l.url})` : l.url)).join('、');
+}
+
+function diffStrField(
+  label: string,
+  curRaw: string | undefined,
+  incRaw: unknown,
+  overwrite: boolean,
+  normalize?: (s: string) => string
+): AiPatchFieldDiff | null {
+  const cur = (curRaw || '').trim();
+  const baseInc = cleanStr(incRaw);
+  const inc = normalize ? normalize(baseInc) : baseInc;
+  if (!inc) return null;
+  if (!cur) return { label, kind: 'add', newValue: inc };
+  if (overwrite && inc !== cur) return { label, kind: 'replace', oldValue: cur, newValue: inc };
+  return null;
+}
+
+function diffLinksField(
+  label: string,
+  curRaw: LinkItem[] | undefined,
+  incRaw: unknown,
+  overwrite: boolean
+): AiPatchFieldDiff | null {
+  const cur = Array.isArray(curRaw) ? curRaw : [];
+  const inc = cleanPatchLinks(incRaw);
+  if (inc.length === 0) return null;
+  if (cur.length === 0) {
+    return { label, kind: 'add', newValue: formatLinksShort(inc) };
+  }
+  if (overwrite) {
+    if (JSON.stringify(cur) === JSON.stringify(inc)) return null;
+    return {
+      label,
+      kind: 'replace',
+      oldValue: formatLinksShort(cur),
+      newValue: formatLinksShort(inc),
+    };
+  }
+  const seen = new Set(cur.map((l) => l.url.trim()));
+  const extras = inc.filter((l) => !seen.has(l.url.trim()));
+  if (extras.length === 0) return null;
+  return { label, kind: 'append', newValue: formatLinksShort(extras) };
+}
+
+function diffStringArrayField(
+  label: string,
+  curRaw: string[] | undefined,
+  incRaw: unknown,
+  overwrite: boolean
+): AiPatchFieldDiff | null {
+  if (!Array.isArray(incRaw)) return null;
+  const cur = Array.isArray(curRaw) ? curRaw : [];
+  const inc = Array.from(new Set(incRaw.map((x) => cleanStr(x)).filter(Boolean)));
+  if (inc.length === 0) return null;
+  if (cur.length === 0) return { label, kind: 'add', newValue: inc.join('、') };
+  if (overwrite) {
+    if (JSON.stringify(cur) === JSON.stringify(inc)) return null;
+    return {
+      label,
+      kind: 'replace',
+      oldValue: cur.join('、'),
+      newValue: inc.join('、'),
+    };
+  }
+  const seen = new Set(cur);
+  const add = inc.filter((v) => !seen.has(v));
+  if (add.length === 0) return null;
+  return { label, kind: 'append', newValue: add.join('、') };
+}
+
+/**
+ * 基于模板与 AI 返回结果生成直观的变更预览，不改动任何数据。
+ */
+export function buildAiPatchPreview(
+  templateData: unknown,
+  rawPatch: Record<string, unknown>,
+  options: { overwrite: boolean }
+): AiPatchPreview {
+  const tpl = templateData && typeof templateData === 'object' ? (templateData as Record<string, unknown>) : {};
+  const tplBlock = tpl._block;
+  const patchBlock = rawPatch._block;
+  const overwrite = options.overwrite;
+
+  if (tplBlock === 'series_source_patch') {
+    if (patchBlock && patchBlock !== 'series_source_patch') {
+      return {
+        block: 'unknown',
+        totalChanges: 0,
+        basicFields: [],
+        episodes: [],
+        extras: [],
+        extraDetailCount: 0,
+        volumes: [],
+        error: '这不是「系列原作书架」的补全文件，请确认导入位置是否正确',
+      };
+    }
+    const basicFields: AiPatchFieldDiff[] = [];
+    const pushBasic = (d: AiPatchFieldDiff | null) => {
+      if (d) basicFields.push(d);
+    };
+    pushBasic(diffStrField('作品标题', tpl.title as string, rawPatch.title, overwrite));
+    pushBasic(diffStrField('所属系列', tpl.seriesName as string, rawPatch.seriesName, overwrite));
+    pushBasic(diffStrField('原作类型', tpl.type as string, rawPatch.type, overwrite));
+    pushBasic(diffStrField('连载状态', tpl.status as string, rawPatch.status, overwrite));
+    pushBasic(diffStrField('计量单位', tpl.unit as string, rawPatch.unit, overwrite));
+    if (rawPatch.startVol !== undefined && rawPatch.startVol !== null && rawPatch.startVol !== '') {
+      const parsedStart = Math.floor(Number(rawPatch.startVol));
+      const currStart = Math.max(1, Math.floor(Number(tpl.startVol) || 1));
+      if (Number.isFinite(parsedStart) && parsedStart >= 1) {
+        if (currStart === 1 && parsedStart > 1) {
+          basicFields.push({ label: '起始卷号', kind: 'add', newValue: `第 ${parsedStart} 卷` });
+        } else if (overwrite && parsedStart !== currStart) {
+          basicFields.push({
+            label: '起始卷号',
+            kind: 'replace',
+            oldValue: `第 ${currStart} 卷`,
+            newValue: `第 ${parsedStart} 卷`,
+          });
+        }
+      }
+    }
+    pushBasic(diffStrField('作品简介', tpl.note as string, rawPatch.note, overwrite));
+    pushBasic(diffLinksField('相关链接', tpl.links as LinkItem[], rawPatch.links, overwrite));
+
+    const tplVols = Array.isArray(tpl.volumes) ? (tpl.volumes as SourceAiPatchVolume[]) : [];
+    const kindBuckets = new Map<string, SourceAiPatchVolume[]>();
+    tplVols.forEach((v) => {
+      const k = VALID_VOL_KINDS.has(v.kind) ? v.kind : '正卷';
+      if (!kindBuckets.has(k)) kindBuckets.set(k, []);
+      kindBuckets.get(k)!.push(v);
+    });
+
+    const volumes: AiPatchVolumeDiff[] = [];
+    if (Array.isArray(rawPatch.volumes)) {
+      const virtualAdded = new Map<string, number>();
+      rawPatch.volumes.forEach((entry, rowIdx) => {
+        if (!entry || typeof entry !== 'object') return;
+        const ev = entry as Record<string, unknown>;
+        const kind: VolKind = VALID_VOL_KINDS.has(cleanStr(ev.kind))
+          ? (cleanStr(ev.kind) as VolKind)
+          : '正卷';
+        const bucket = kindBuckets.get(kind) || [];
+        const volNoRaw = Number(ev.volNo);
+        const targetPos = Number.isFinite(volNoRaw) && volNoRaw >= 1 ? Math.floor(volNoRaw) - 1 : rowIdx;
+        const displayVolNo = targetPos + 1;
+
+        if (targetPos >= 0 && targetPos < bucket.length) {
+          const cur = bucket[targetPos];
+          const fields: AiPatchFieldDiff[] = [];
+          const push = (d: AiPatchFieldDiff | null) => {
+            if (d) fields.push(d);
+          };
+          push(diffStrField('卷名', cur.name, ev.name, overwrite));
+          push(diffStrField('发售日', cur.date, ev.date, overwrite, cleanOptionalDate));
+          push(diffStrField('简介', cur.intro, ev.intro, overwrite));
+          push(diffLinksField('链接', cur.links, ev.links, overwrite));
+          if (fields.length > 0) {
+            volumes.push({ kind, volNo: displayVolNo, isNew: false, fields });
+          }
+        } else {
+          const fields: AiPatchFieldDiff[] = [];
+          const push = (d: AiPatchFieldDiff | null) => {
+            if (d) fields.push(d);
+          };
+          push(diffStrField('卷名', '', ev.name, true));
+          push(diffStrField('发售日', '', ev.date, true, cleanOptionalDate));
+          push(diffStrField('简介', '', ev.intro, true));
+          push(diffLinksField('链接', [], ev.links, true));
+          if (fields.length > 0) {
+            const addedSoFar = (virtualAdded.get(kind) || 0) + 1;
+            virtualAdded.set(kind, addedSoFar);
+            volumes.push({ kind, volNo: bucket.length + addedSoFar, isNew: true, fields });
+          }
+        }
+      });
+    }
+
+    return {
+      block: 'series_source_patch',
+      totalChanges: basicFields.length + volumes.length,
+      basicFields,
+      episodes: [],
+      extras: [],
+      extraDetailCount: 0,
+      volumes,
+    };
+  }
+
+  // Anime patch preview
+  if (patchBlock && patchBlock !== 'anime_patch') {
+    return {
+      block: 'unknown',
+      totalChanges: 0,
+      basicFields: [],
+      episodes: [],
+      extras: [],
+      extraDetailCount: 0,
+      volumes: [],
+      error: '这不是「番剧编辑」的补全文件，请确认导入位置是否正确',
+    };
+  }
+
+  const basicFields: AiPatchFieldDiff[] = [];
+  const pushBasic = (d: AiPatchFieldDiff | null) => {
+    if (d) basicFields.push(d);
+  };
+  pushBasic(diffStrField('作品标题', tpl.title as string, rawPatch.title, overwrite));
+  pushBasic(diffStrField('所属系列', tpl.seriesName as string, rawPatch.seriesName, overwrite));
+  const incKind = cleanStr(rawPatch.entryKind);
+  const curKind = cleanStr(tpl.entryKind);
+  if (VALID_ENTRY_KINDS.has(incKind) && overwrite && incKind !== curKind) {
+    basicFields.push({
+      label: '系列定位',
+      kind: 'replace',
+      oldValue: ENTRY_KIND_LABELS[curKind] || curKind,
+      newValue: ENTRY_KIND_LABELS[incKind] || incKind,
+    });
+  }
+  pushBasic(diffStrField('篇章副标题', tpl.seriesPartLabel as string, rawPatch.seriesPartLabel, overwrite));
+  if (rawPatch.storyOrder !== undefined && rawPatch.storyOrder !== null && rawPatch.storyOrder !== '') {
+    const num = Number(rawPatch.storyOrder);
+    const curOrder = tpl.storyOrder === null || tpl.storyOrder === undefined ? '' : String(tpl.storyOrder);
+    if (Number.isFinite(num)) {
+      const nextStr = String(num);
+      if (!curOrder) {
+        basicFields.push({ label: '剧情顺序', kind: 'add', newValue: nextStr });
+      } else if (overwrite && curOrder !== nextStr) {
+        basicFields.push({ label: '剧情顺序', kind: 'replace', oldValue: curOrder, newValue: nextStr });
+      }
+    }
+  }
+  pushBasic(diffStrField('时间线/剧情简述', tpl.storyTimelineDesc as string, rawPatch.storyTimelineDesc, overwrite));
+  pushBasic(diffStrField('衍生锚点说明', tpl.spinoffAnchorNote as string, rawPatch.spinoffAnchorNote, overwrite));
+  if (typeof rawPatch.isCompleted === 'boolean' && overwrite && rawPatch.isCompleted !== Boolean(tpl.isCompleted)) {
+    basicFields.push({
+      label: '完结状态',
+      kind: 'replace',
+      oldValue: tpl.isCompleted ? '已完结' : '连载中',
+      newValue: rawPatch.isCompleted ? '已完结' : '连载中',
+    });
+  }
+  pushBasic(diffStrField('完结年份', tpl.completedYear as string, rawPatch.completedYear, overwrite));
+  pushBasic(diffStrField('完结月份', tpl.completedMonth as string, rawPatch.completedMonth, overwrite));
+  pushBasic(diffStrField('首播日期', tpl.startDate as string, rawPatch.startDate, overwrite, cleanFullDate));
+  pushBasic(diffStrField('常规更新时刻', tpl.regularAirTime as string, rawPatch.regularAirTime, overwrite, cleanTimeStr));
+  if (rawPatch.cycle !== undefined) {
+    const num = Math.floor(Number(rawPatch.cycle));
+    const curCycle = Math.max(1, Number(tpl.cycle) || 7);
+    if (Number.isFinite(num) && num >= 1 && overwrite && num !== curCycle) {
+      basicFields.push({
+        label: '更新周期',
+        kind: 'replace',
+        oldValue: `${curCycle} 天`,
+        newValue: `${num} 天`,
+      });
+    }
+  }
+  if (rawPatch.totalEp !== undefined) {
+    const num = Math.floor(Number(rawPatch.totalEp));
+    const curTotal = Math.max(1, Number(tpl.totalEp) || 1);
+    if (Number.isFinite(num) && num >= 1 && num <= 500 && overwrite && num !== curTotal) {
+      basicFields.push({
+        label: '正篇总集数',
+        kind: 'replace',
+        oldValue: `${curTotal} 集`,
+        newValue: `${num} 集`,
+      });
+    }
+  }
+  pushBasic(diffStringArrayField('声优列表', tpl.voiceActors as string[], rawPatch.voiceActors, overwrite));
+  pushBasic(diffLinksField('相关链接', tpl.links as LinkItem[], rawPatch.links, overwrite));
+
+  // Main episodes
+  const tplEps = Array.isArray(tpl.episodes) ? (tpl.episodes as AnimeAiPatchEpisode[]) : [];
+  const epMap = new Map<number, AnimeAiPatchEpisode>();
+  tplEps.forEach((ep) => {
+    if (ep && typeof ep.epNo === 'number') epMap.set(ep.epNo, ep);
+  });
+  const episodes: AiPatchEpisodeDiff[] = [];
+  if (Array.isArray(rawPatch.episodes)) {
+    rawPatch.episodes.forEach((entry) => {
+      if (!entry || typeof entry !== 'object') return;
+      const obj = entry as Record<string, unknown>;
+      const epNo = Math.floor(Number(obj.epNo));
+      if (!Number.isFinite(epNo) || epNo < 1) return;
+      const cur = epMap.get(epNo);
+      const fields: AiPatchFieldDiff[] = [];
+      const push = (d: AiPatchFieldDiff | null) => {
+        if (d) fields.push(d);
+      };
+      push(diffStrField('标题', cur?.title, obj.title, overwrite));
+      push(diffStrField('简介', cur?.intro, obj.intro, overwrite));
+      push(diffLinksField('链接', cur?.links, obj.links, overwrite));
+      if (fields.length > 0) {
+        episodes.push({ epNo, isNew: !cur, fields });
+      }
+    });
+    episodes.sort((a, b) => a.epNo - b.epNo);
+  }
+
+  // Extra tracks (OVA / OAD / SP / special)
+  const tplExtras = Array.isArray(tpl.extraEpisodes) ? (tpl.extraEpisodes as AnimeAiPatchExtra[]) : [];
+  const normKey = (s: string) => s.trim().toLowerCase();
+  const matchedIndices = new Set<number>();
+  const extras: AiPatchExtraDiff[] = [];
+  let extraDetailCount = 0;
+
+  if (Array.isArray(rawPatch.extraEpisodes)) {
+    rawPatch.extraEpisodes.forEach((entry, idx) => {
+      if (!entry || typeof entry !== 'object') return;
+      const obj = entry as Record<string, unknown>;
+      const incType = cleanStr(obj.type) || 'OVA';
+      const incEpNo = cleanStr(obj.epNo);
+      const incCount = Math.max(1, Math.floor(Number(obj.count) || 1));
+
+      let matchIdx = incEpNo
+        ? tplExtras.findIndex(
+            (ex, i) =>
+              !matchedIndices.has(i) &&
+              Boolean(ex.epNo?.trim()) &&
+              normKey(ex.type) === normKey(incType) &&
+              ex.epNo.trim() === incEpNo
+          )
+        : -1;
+      if (matchIdx === -1 && idx < tplExtras.length && !matchedIndices.has(idx)) {
+        const atPos = tplExtras[idx];
+        if (!incEpNo || (!atPos.epNo?.trim() && normKey(atPos.type) === normKey(incType))) {
+          matchIdx = idx;
+        }
+      }
+
+      if (matchIdx !== -1) {
+        matchedIndices.add(matchIdx);
+        const cur = tplExtras[matchIdx];
+        const fields: AiPatchFieldDiff[] = [];
+        const push = (d: AiPatchFieldDiff | null) => {
+          if (d) fields.push(d);
+        };
+        if (incEpNo && !cur.epNo?.trim()) {
+          fields.push({ label: '编号', kind: 'add', newValue: incEpNo });
+        }
+        push(diffStrField('标题', cur.title, obj.title, overwrite));
+        push(diffStrField('播出日', cur.airDate, obj.airDate, overwrite, cleanOptionalDate));
+        push(diffStrField('改编范围', cur.adaptRange, obj.adaptRange, overwrite));
+        push(diffLinksField('链接', cur.links, obj.links, overwrite));
+
+        const curDetailMap = new Map<number, AnimeAiPatchExtraDetail>();
+        (cur.episodeDetails || []).forEach((d) => curDetailMap.set(d.epNo, d));
+        const details: AiPatchEpisodeDiff[] = [];
+        if (Array.isArray(obj.episodeDetails)) {
+          obj.episodeDetails.forEach((dEntry) => {
+            if (!dEntry || typeof dEntry !== 'object') return;
+            const dObj = dEntry as Record<string, unknown>;
+            const dNo = Math.floor(Number(dObj.epNo));
+            if (!Number.isFinite(dNo) || dNo < 1) return;
+            const curD = curDetailMap.get(dNo);
+            const dFields: AiPatchFieldDiff[] = [];
+            const dPush = (d: AiPatchFieldDiff | null) => {
+              if (d) dFields.push(d);
+            };
+            dPush(diffStrField('标题', curD?.title, dObj.title, overwrite));
+            dPush(diffStrField('简介', curD?.intro, dObj.intro, overwrite));
+            dPush(diffLinksField('链接', curD?.links, dObj.links, overwrite));
+            if (dFields.length > 0) {
+              details.push({ epNo: dNo, fields: dFields });
+            }
+          });
+          details.sort((a, b) => a.epNo - b.epNo);
+        }
+        if (fields.length > 0 || details.length > 0) {
+          extraDetailCount += details.length;
+          extras.push({
+            type: cur.type || incType,
+            epNo: cur.epNo || incEpNo || incType,
+            label: cleanStr(obj.title) || cur.title || '',
+            isNew: false,
+            fields,
+            details,
+          });
+        }
+      } else {
+        const fields: AiPatchFieldDiff[] = [];
+        const push = (d: AiPatchFieldDiff | null) => {
+          if (d) fields.push(d);
+        };
+        push(diffStrField('标题', '', obj.title, true));
+        push(diffStrField('播出日', '', obj.airDate, true, cleanOptionalDate));
+        push(diffStrField('改编范围', '', obj.adaptRange, true));
+        push(diffLinksField('链接', [], obj.links, true));
+
+        const details: AiPatchEpisodeDiff[] = [];
+        let maxEpNo = 0;
+        if (Array.isArray(obj.episodeDetails)) {
+          obj.episodeDetails.forEach((dEntry) => {
+            if (!dEntry || typeof dEntry !== 'object') return;
+            const dObj = dEntry as Record<string, unknown>;
+            const dNo = Math.floor(Number(dObj.epNo));
+            if (!Number.isFinite(dNo) || dNo < 1) return;
+            const dFields: AiPatchFieldDiff[] = [];
+            const dPush = (d: AiPatchFieldDiff | null) => {
+              if (d) dFields.push(d);
+            };
+            dPush(diffStrField('标题', '', dObj.title, true));
+            dPush(diffStrField('简介', '', dObj.intro, true));
+            dPush(diffLinksField('链接', [], dObj.links, true));
+            if (dFields.length > 0) {
+              details.push({ epNo: dNo, isNew: true, fields: dFields });
+              if (dNo > maxEpNo) maxEpNo = dNo;
+            }
+          });
+          details.sort((a, b) => a.epNo - b.epNo);
+        }
+
+        const hasAny =
+          Boolean(incEpNo) ||
+          fields.length > 0 ||
+          details.length > 0;
+        if (hasAny) {
+          extraDetailCount += details.length;
+          extras.push({
+            type: incType,
+            epNo: incEpNo || incType,
+            label: cleanStr(obj.title),
+            isNew: true,
+            newCount: Math.max(incCount, Math.min(100, maxEpNo)),
+            fields,
+            details,
+          });
+        }
+      }
+    });
+  }
+
+  return {
+    block: 'anime_patch',
+    totalChanges: basicFields.length + episodes.length + extras.length,
+    basicFields,
+    episodes,
+    extras,
+    extraDetailCount,
+    volumes: [],
+  };
+}
+
