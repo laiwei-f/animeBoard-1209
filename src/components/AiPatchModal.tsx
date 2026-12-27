@@ -6,6 +6,7 @@ import {
   Download,
   Eye,
   Loader2,
+  Maximize2,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -27,6 +28,7 @@ import {
   downloadAiPatchJson,
   parseAiPatchJson,
 } from '../utils/aiPatch';
+import { AiPatchPreviewModal } from './AiPatchPreviewModal';
 import { AiPatchPreviewView } from './AiPatchPreviewView';
 import { AiSettingsModal } from './AiSettingsModal';
 
@@ -68,6 +70,7 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
   const [aiSearchCount, setAiSearchCount] = useState(0);
   const [aiSearchWarning, setAiSearchWarning] = useState('');
   const [viewMode, setViewMode] = useState<'preview' | 'raw'>('raw');
+  const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const downloadTimerRef = useRef<number | null>(null);
 
@@ -87,6 +90,7 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
       setAiSearchCount(0);
       setAiSearchWarning('');
       setViewMode('raw');
+      setPreviewModalOpen(false);
       void loadAiConfigStore().then((store) => {
         setAiStore(store);
         setAiCfg(getActiveAiProfile(store));
@@ -187,8 +191,10 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
       try {
         parseAiPatchJson(text);
         setViewMode('preview');
+        setPreviewModalOpen(true);
       } catch {
         setViewMode('raw');
+        setPreviewModalOpen(false);
       }
     } catch {
       setErrorMsg('读取文件失败，请重试');
@@ -309,8 +315,10 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
       try {
         parseAiPatchJson(text);
         setViewMode('preview');
+        setPreviewModalOpen(true);
       } catch {
         setViewMode('raw');
+        setPreviewModalOpen(false);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'AI 生成失败，请检查接口配置或网络代理');
@@ -539,6 +547,16 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
                       <Code2 className="w-3 h-3" />
                       原始 JSON
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewModalOpen(true)}
+                      disabled={!parsedPreview.preview}
+                      title="弹出独立大窗口，完整分层查看全部新增条目"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-indigo-700 hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                    >
+                      <Maximize2 className="w-3 h-3" />
+                      弹出预览
+                    </button>
                   </div>
                 )}
                 <input
@@ -634,6 +652,28 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
           setAiStore(store);
         }}
       />
+
+      {parsedPreview.preview && (
+        <AiPatchPreviewModal
+          open={previewModalOpen}
+          onClose={() => setPreviewModalOpen(false)}
+          onViewRawJson={() => {
+            setPreviewModalOpen(false);
+            setViewMode('raw');
+          }}
+          onConfirmApply={() => {
+            setPreviewModalOpen(false);
+            handleConfirmApply();
+          }}
+          targetTitle={targetTitle}
+          preview={parsedPreview.preview}
+          overwrite={overwrite}
+          onToggleOverwrite={setOverwrite}
+          saveHint={saveHint}
+          searchCount={aiSearchCount}
+          searchWarning={aiSearchWarning}
+        />
+      )}
     </div>
   );
 };
