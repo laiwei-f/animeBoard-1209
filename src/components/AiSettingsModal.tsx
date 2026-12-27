@@ -1,16 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, ChevronDown, Eye, EyeOff, Loader2, RefreshCw, Search, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
 import {
+  AI_PROVIDER_LIST,
   type AiApiConfig,
   type AiModelOption,
   type AiProvider,
   callAiRaw,
   DEFAULT_GEMINI_BASE_URL,
   DEFAULT_GEMINI_MODEL,
-  DEFAULT_OPENAI_BASE_URL,
-  DEFAULT_OPENAI_MODEL,
   fetchAiModels,
+  getAiProviderMeta,
   hasUsableAiConfig,
+  isKnownDefaultBaseUrl,
+  isKnownDefaultModel,
   loadAiConfig,
   saveAiConfig,
   searchKeenable,
@@ -74,31 +76,24 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ open, onClose,
 
   if (!open) return null;
 
+  const currentMeta = getAiProviderMeta(provider);
+
   const handleSwitchProvider = (next: AiProvider) => {
     if (next === provider) return;
+    const nextMeta = getAiProviderMeta(next);
     setProvider(next);
     setTestResult(null);
     setModels([]);
     setModelPickerOpen(false);
     setModelFilter('');
     setModelFetchError(null);
-    if (next === 'gemini') {
-      if (!baseUrl.trim() || baseUrl === DEFAULT_OPENAI_BASE_URL) {
-        setBaseUrl(DEFAULT_GEMINI_BASE_URL);
-      }
-      if (!model.trim() || model === DEFAULT_OPENAI_MODEL) {
-        setModel(DEFAULT_GEMINI_MODEL);
-      }
-      setEnableSearch(true);
-    } else {
-      if (!baseUrl.trim() || baseUrl === DEFAULT_GEMINI_BASE_URL) {
-        setBaseUrl(DEFAULT_OPENAI_BASE_URL);
-      }
-      if (!model.trim() || model === DEFAULT_GEMINI_MODEL) {
-        setModel(DEFAULT_OPENAI_MODEL);
-      }
-      setEnableSearch(false);
+    if (!baseUrl.trim() || isKnownDefaultBaseUrl(baseUrl)) {
+      setBaseUrl(nextMeta.defaultBaseUrl);
     }
+    if (!model.trim() || isKnownDefaultModel(model)) {
+      setModel(nextMeta.defaultModel);
+    }
+    setEnableSearch(next === 'gemini');
   };
 
   const buildCurrentConfig = (): AiApiConfig => ({
@@ -192,7 +187,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ open, onClose,
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-white border border-zinc-200 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col"
+        className="bg-white border border-zinc-200 rounded-2xl w-full max-w-md max-h-[90vh] shadow-2xl overflow-hidden flex flex-col"
       >
         <div className="px-5 py-3.5 border-b border-zinc-200 flex items-center justify-between bg-zinc-50/70">
           <div className="flex items-center gap-2">
@@ -210,46 +205,41 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ open, onClose,
           </button>
         </div>
 
-        <div className="p-5 space-y-4 text-xs">
+        <div className="p-5 space-y-4 text-xs overflow-y-auto">
           {/* Provider Switch */}
           <div className="space-y-1.5">
             <span className="text-zinc-600 font-medium">接口协议</span>
             <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => handleSwitchProvider('gemini')}
-                className={`px-3 py-2 rounded-lg border text-xs font-medium transition-colors ${
-                  provider === 'gemini'
-                    ? 'bg-indigo-50 border-indigo-400 text-indigo-800'
-                    : 'bg-white border-zinc-200 text-zinc-600 hover:bg-zinc-50'
-                }`}
-              >
-                Gemini 官方格式
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSwitchProvider('openai')}
-                className={`px-3 py-2 rounded-lg border text-xs font-medium transition-colors ${
-                  provider === 'openai'
-                    ? 'bg-indigo-50 border-indigo-400 text-indigo-800'
-                    : 'bg-white border-zinc-200 text-zinc-600 hover:bg-zinc-50'
-                }`}
-              >
-                OpenAI 兼容格式
-              </button>
+              {AI_PROVIDER_LIST.map((meta) => (
+                <button
+                  key={meta.id}
+                  type="button"
+                  onClick={() => handleSwitchProvider(meta.id)}
+                  className={`px-3 py-2 rounded-lg border text-xs font-medium transition-colors ${
+                    provider === meta.id
+                      ? 'bg-indigo-50 border-indigo-400 text-indigo-800'
+                      : 'bg-white border-zinc-200 text-zinc-600 hover:bg-zinc-50'
+                  }`}
+                >
+                  {meta.label}
+                </button>
+              ))}
             </div>
           </div>
 
           <label className="block space-y-1">
             <span className="text-zinc-600 font-medium">
-              API Key {provider === 'openai' && <span className="text-zinc-400 font-normal">（本地 Ollama 可留空）</span>}
+              API Key{' '}
+              {(provider === 'openai' || provider === 'openai-responses') && (
+                <span className="text-zinc-400 font-normal">（本地服务可留空）</span>
+              )}
             </span>
             <div className="relative">
               <input
                 type={showKey ? 'text' : 'password'}
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
-                placeholder={provider === 'gemini' ? 'AIza...' : 'sk-...'}
+                placeholder={currentMeta.keyPlaceholder}
                 autoComplete="off"
                 className="w-full pl-3 pr-9 py-2 rounded-lg border border-zinc-200 bg-white font-mono-num focus:outline-none focus:border-indigo-500"
               />
@@ -270,7 +260,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ open, onClose,
               type="text"
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder={provider === 'gemini' ? DEFAULT_GEMINI_BASE_URL : DEFAULT_OPENAI_BASE_URL}
+              placeholder={currentMeta.defaultBaseUrl}
               className="w-full px-3 py-2 rounded-lg border border-zinc-200 bg-white font-mono-num focus:outline-none focus:border-indigo-500"
             />
           </label>
@@ -310,7 +300,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ open, onClose,
               type="text"
               value={model}
               onChange={(e) => setModel(e.target.value)}
-              placeholder={provider === 'gemini' ? DEFAULT_GEMINI_MODEL : DEFAULT_OPENAI_MODEL}
+              placeholder={currentMeta.defaultModel}
               className="w-full px-3 py-2 rounded-lg border border-zinc-200 bg-white font-mono-num focus:outline-none focus:border-indigo-500"
             />
             {modelFetchError && (
@@ -380,7 +370,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ open, onClose,
             </label>
           )}
 
-          {provider === 'openai' && (
+          {provider !== 'gemini' && (
             <div className="space-y-2 rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-2.5">
               <label className="flex items-center gap-2 cursor-pointer select-none text-zinc-700">
                 <input

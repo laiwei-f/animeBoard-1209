@@ -434,7 +434,11 @@ async function startServer() {
   app.disable('x-powered-by');
   const defaultJsonParser = express.json({ limit: '64kb' });
   app.use((req, res, next) => {
-    if (req.path === '/api/manga-covers/save' || req.path === '/api/manga-collect-bridge') {
+    if (
+      req.path === '/api/manga-covers/save' ||
+      req.path === '/api/manga-collect-bridge' ||
+      req.path === '/api/ai-proxy'
+    ) {
       next();
       return;
     }
@@ -2643,6 +2647,126 @@ async function startServer() {
       } else {
         res.end();
       }
+    }
+  });
+
+  const ALLOWED_AI_PROXY_HEADERS = new Set([
+    'authorization',
+    'x-api-key',
+    'x-goog-api-key',
+    'anthropic-version',
+    'x-keenable-title',
+    'content-type',
+    'accept',
+  ]);
+  const SENSITIVE_AI_PROXY_HEADERS = new Set(['authorization', 'x-api-key', 'x-goog-api-key']);
+
+  app.post('/api/ai-proxy', express.json({ limit: '4mb' }), async (req, res) => {
+    try {
+      const payload = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const methodRaw = typeof payload.method === 'string' ? payload.method.toUpperCase() : 'POST';
+      const method = methodRaw === 'GET' ? 'GET' : methodRaw === 'POST' ? 'POST' : '';
+      if (!method) {
+        res.status(400).json({ error: '仅支持 GET 或 POST 请求' });
+        return;
+      }
+      const rawUrl = typeof payload.url === 'string' ? payload.url.trim() : '';
+      let currentParsed = await assertSafePublicHttpUrl(rawUrl);
+      const initialOrigin = currentParsed.origin;
+
+      const rawHeaders =
+        payload.headers && typeof payload.headers === 'object' && !Array.isArray(payload.headers)
+          ? (payload.headers as Record<string, unknown>)
+          : {};
+      const baseHeaders: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawHeaders)) {
+        const lower = k.trim().toLowerCase();
+        if (!ALLOWED_AI_PROXY_HEADERS.has(lower)) continue;
+        if (typeof v !== 'string') continue;
+        const cleanVal = v.replace(/[\r\n]+/g, '').trim();
+        if (cleanVal) baseHeaders[lower] = cleanVal;
+      }
+      if (!baseHeaders.accept) {
+        baseHeaders.accept = 'application/json';
+      }
+
+      const bodyStr =
+        method === 'POST' && typeof payload.bodyJson === 'string' ? payload.bodyJson : undefined;
+      if (method === 'POST' && bodyStr !== undefined && !baseHeaders['content-type']) {
+        baseHeaders['content-type'] = 'application/json';
+      }
+
+      const timeoutRaw = Number(payload.timeoutSecs);
+      const timeoutMs =
+        (Number.isFinite(timeoutRaw) ? Math.min(Math.max(timeoutRaw, 5), 180) : 90) * 1000;
+
+      let upstream: Response | null = null;
+      let currentUrl = currentParsed.toString();
+
+      for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        const hopHeaders: Record<string, string> = { ...baseHeaders };
+        if (currentParsed.origin !== initialOrigin) {
+          for (const h of SENSITIVE_AI_PROXY_HEADERS) {
+            delete hopHeaders[h];
+          }
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        let r: Response;
+        try {
+          r = await fetch(currentUrl, {
+            method,
+            headers: hopHeaders,
+            body: method === 'POST' ? bodyStr : undefined,
+            redirect: 'manual',
+            signal: controller.signal,
+          });
+        } catch (err) {
+          clearTimeout(timer);
+          if (err instanceof Error && err.name === 'AbortError') {
+            res.status(504).json({ error: '请求 AI 接口超时，请稍后重试' });
+            return;
+          }
+          const detail =
+            err instanceof Error && err.message ? err.message : '连接 AI 接口失败';
+          res.status(502).json({ error: `服务器连接目标接口失败：${detail}` });
+          return;
+        }
+
+        if (r.status >= 300 && r.status < 400) {
+          clearTimeout(timer);
+          const loc = r.headers.get('location');
+          if (!loc) {
+            res.status(502).json({ error: '目标接口重定向地址无效' });
+            return;
+          }
+          const nextUrl = new URL(loc, currentUrl).toString();
+          currentParsed = await assertSafePublicHttpUrl(nextUrl);
+          currentUrl = currentParsed.toString();
+          continue;
+        }
+
+        try {
+          const bytes = await readResponseWithLimit(r, 10 * 1024 * 1024);
+          clearTimeout(timer);
+          upstream = r;
+          res.json({
+            status: upstream.status,
+            body: new TextDecoder('utf-8').decode(bytes),
+          });
+          return;
+        } catch (err) {
+          clearTimeout(timer);
+          const msg = err instanceof Error ? err.message : '读取 AI 接口响应失败';
+          res.status(502).json({ error: msg });
+          return;
+        }
+      }
+
+      res.status(502).json({ error: '目标接口重定向次数过多' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '请求参数无效';
+      res.status(400).json({ error: msg });
     }
   });
 

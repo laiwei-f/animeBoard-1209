@@ -1,6 +1,6 @@
 import { getTauriInvoke } from './links';
 
-export type AiProvider = 'gemini' | 'openai';
+export type AiProvider = 'gemini' | 'openai' | 'openai-responses' | 'anthropic';
 
 export interface AiApiConfig {
   provider: AiProvider;
@@ -36,33 +36,96 @@ export const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.co
 export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 export const DEFAULT_OPENAI_BASE_URL = 'https://api.deepseek.com/v1';
 export const DEFAULT_OPENAI_MODEL = 'deepseek-chat';
+export const DEFAULT_RESPONSES_BASE_URL = 'https://api.openai.com/v1';
+export const DEFAULT_RESPONSES_MODEL = 'gpt-4.1-mini';
+export const DEFAULT_ANTHROPIC_BASE_URL = 'https://api.anthropic.com';
+export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-4-20250514';
+
+export interface AiProviderMeta {
+  id: AiProvider;
+  label: string;
+  shortLabel: string;
+  defaultBaseUrl: string;
+  defaultModel: string;
+  keyPlaceholder: string;
+}
+
+export const AI_PROVIDER_LIST: AiProviderMeta[] = [
+  {
+    id: 'gemini',
+    label: 'Gemini 官方格式',
+    shortLabel: 'Gemini',
+    defaultBaseUrl: DEFAULT_GEMINI_BASE_URL,
+    defaultModel: DEFAULT_GEMINI_MODEL,
+    keyPlaceholder: 'AIza...',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI 兼容格式',
+    shortLabel: 'OpenAI',
+    defaultBaseUrl: DEFAULT_OPENAI_BASE_URL,
+    defaultModel: DEFAULT_OPENAI_MODEL,
+    keyPlaceholder: 'sk-...',
+  },
+  {
+    id: 'openai-responses',
+    label: 'OpenAI Responses',
+    shortLabel: 'Responses',
+    defaultBaseUrl: DEFAULT_RESPONSES_BASE_URL,
+    defaultModel: DEFAULT_RESPONSES_MODEL,
+    keyPlaceholder: 'sk-...',
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic 原生',
+    shortLabel: 'Claude',
+    defaultBaseUrl: DEFAULT_ANTHROPIC_BASE_URL,
+    defaultModel: DEFAULT_ANTHROPIC_MODEL,
+    keyPlaceholder: 'sk-ant-...',
+  },
+];
+
+export function getAiProviderMeta(provider: AiProvider): AiProviderMeta {
+  return AI_PROVIDER_LIST.find((p) => p.id === provider) || AI_PROVIDER_LIST[0];
+}
+
+const KNOWN_DEFAULT_URLS = new Set(AI_PROVIDER_LIST.map((p) => p.defaultBaseUrl));
+const KNOWN_DEFAULT_MODELS = new Set(AI_PROVIDER_LIST.map((p) => p.defaultModel));
+
+export function isKnownDefaultBaseUrl(url: string): boolean {
+  return KNOWN_DEFAULT_URLS.has(url.trim().replace(/\/+$/, ''));
+}
+
+export function isKnownDefaultModel(model: string): boolean {
+  return KNOWN_DEFAULT_MODELS.has(model.trim());
+}
+
+const SYSTEM_PROMPT_ACG =
+  '你是一个严谨的 ACG 资料整理助手。请严格按模板里的 _guide 规则补全字段，只返回合法的 JSON，不要输出多余解释，不确定就留空字符串 ""。';
 
 export function getDefaultAiConfig(provider: AiProvider = 'gemini'): AiApiConfig {
-  if (provider === 'openai') {
-    return {
-      provider: 'openai',
-      apiKey: '',
-      baseUrl: DEFAULT_OPENAI_BASE_URL,
-      model: DEFAULT_OPENAI_MODEL,
-      enableSearch: false,
-      keenableSearch: false,
-      keenableApiKey: '',
-    };
-  }
+  const meta = getAiProviderMeta(provider);
   return {
-    provider: 'gemini',
+    provider: meta.id,
     apiKey: '',
-    baseUrl: DEFAULT_GEMINI_BASE_URL,
-    model: DEFAULT_GEMINI_MODEL,
-    enableSearch: true,
+    baseUrl: meta.defaultBaseUrl,
+    model: meta.defaultModel,
+    enableSearch: meta.id === 'gemini',
     keenableSearch: false,
     keenableApiKey: '',
   };
 }
 
+function parseProvider(raw: unknown): AiProvider {
+  if (raw === 'openai' || raw === 'openai-responses' || raw === 'anthropic' || raw === 'gemini') {
+    return raw;
+  }
+  return 'gemini';
+}
+
 function sanitizeAiConfig(raw: unknown): AiApiConfig {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-  const provider: AiProvider = obj.provider === 'openai' ? 'openai' : 'gemini';
+  const provider = parseProvider(obj.provider);
   const def = getDefaultAiConfig(provider);
   return {
     provider,
@@ -138,12 +201,104 @@ export function isLocalEndpoint(baseUrl: string): boolean {
 export function hasUsableAiConfig(cfg: AiApiConfig): boolean {
   if (!cfg.baseUrl.trim() || !cfg.model.trim()) return false;
   if (cfg.apiKey.trim()) return true;
-  return cfg.provider === 'openai' && isLocalEndpoint(cfg.baseUrl);
+  return (cfg.provider === 'openai' || cfg.provider === 'openai-responses') && isLocalEndpoint(cfg.baseUrl);
 }
 
 interface HttpResult {
   status: number;
   body: string;
+}
+
+async function aiHttpRequest(
+  method: 'GET' | 'POST',
+  url: string,
+  headers: Record<string, string>,
+  bodyJson: string | undefined,
+  timeoutSecs: number
+): Promise<HttpResult> {
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    const cmd = method === 'GET' ? 'cmd_ai_get' : 'cmd_ai_complete';
+    const args: Record<string, unknown> = {
+      url,
+      headers: Object.entries(headers).map(([k, v]) => `${k}: ${v}`),
+      timeoutSecs,
+    };
+    if (method === 'POST') {
+      args.bodyJson = bodyJson ?? '';
+    }
+    const res = (await invoke(cmd, args)) as { status?: number; body?: string };
+    return {
+      status: Number(res?.status) || 0,
+      body: typeof res?.body === 'string' ? res.body : '',
+    };
+  }
+
+  // Web mode: route public URLs through same-origin server proxy to avoid CORS blocks
+  const useProxy = !isLocalEndpoint(url);
+  if (useProxy) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), (timeoutSecs + 5) * 1000);
+    try {
+      const proxyResp = await fetch('/api/ai-proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          method,
+          url,
+          headers,
+          bodyJson: method === 'POST' ? bodyJson ?? '' : undefined,
+          timeoutSecs,
+        }),
+        signal: controller.signal,
+      });
+      if (proxyResp.status !== 404) {
+        const text = await proxyResp.text();
+        let parsed: Record<string, unknown> | null = null;
+        try {
+          parsed = JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          parsed = null;
+        }
+        if (proxyResp.ok && parsed && typeof parsed.status === 'number') {
+          return {
+            status: parsed.status,
+            body: typeof parsed.body === 'string' ? parsed.body : '',
+          };
+        }
+        const errText =
+          (parsed && typeof parsed.error === 'string' && parsed.error) ||
+          `代理请求失败 (${proxyResp.status})`;
+        throw new Error(errText);
+      }
+      // If /api/ai-proxy is unavailable (e.g. static deployment), fall through to direct fetch
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutSecs * 1000);
+  try {
+    const resp = await fetch(url, {
+      method,
+      headers:
+        method === 'POST'
+          ? { 'Content-Type': 'application/json', ...headers }
+          : { Accept: 'application/json', ...headers },
+      body: method === 'POST' ? bodyJson : undefined,
+      signal: controller.signal,
+    });
+    const text = await resp.text();
+    return { status: resp.status, body: text };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('请求超时，请检查接口地址或网络状况');
+    }
+    throw new Error('浏览器直连失败（可能被跨域拦截或无法访问该地址）；如在桌面端请确认已重新打包 EXE');
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 async function postJsonRequest(
@@ -152,38 +307,7 @@ async function postJsonRequest(
   headers: Record<string, string>,
   timeoutSecs = 90
 ): Promise<HttpResult> {
-  const bodyJson = JSON.stringify(bodyObj);
-  const invoke = getTauriInvoke();
-  if (invoke) {
-    const res = (await invoke('cmd_ai_complete', {
-      url,
-      bodyJson,
-      headers: Object.entries(headers).map(([k, v]) => `${k}: ${v}`),
-      timeoutSecs,
-    })) as { status?: number; body?: string };
-    return {
-      status: Number(res?.status) || 0,
-      body: typeof res?.body === 'string' ? res.body : '',
-    };
-  }
-
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutSecs * 1000);
-  try {
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...headers,
-      },
-      body: bodyJson,
-      signal: controller.signal,
-    });
-    const text = await resp.text();
-    return { status: resp.status, body: text };
-  } finally {
-    window.clearTimeout(timer);
-  }
+  return aiHttpRequest('POST', url, headers, JSON.stringify(bodyObj), timeoutSecs);
 }
 
 async function getJsonRequest(
@@ -191,35 +315,7 @@ async function getJsonRequest(
   headers: Record<string, string>,
   timeoutSecs = 25
 ): Promise<HttpResult> {
-  const invoke = getTauriInvoke();
-  if (invoke) {
-    const res = (await invoke('cmd_ai_get', {
-      url,
-      headers: Object.entries(headers).map(([k, v]) => `${k}: ${v}`),
-      timeoutSecs,
-    })) as { status?: number; body?: string };
-    return {
-      status: Number(res?.status) || 0,
-      body: typeof res?.body === 'string' ? res.body : '',
-    };
-  }
-
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutSecs * 1000);
-  try {
-    const resp = await fetch(url, {
-      method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        ...headers,
-      },
-      signal: controller.signal,
-    });
-    const text = await resp.text();
-    return { status: resp.status, body: text };
-  } finally {
-    window.clearTimeout(timer);
-  }
+  return aiHttpRequest('GET', url, headers, undefined, timeoutSecs);
 }
 
 function resolveGeminiBase(rawBaseUrl: string): string {
@@ -227,7 +323,31 @@ function resolveGeminiBase(rawBaseUrl: string): string {
 }
 
 function resolveOpenAiBase(rawBaseUrl: string): string {
-  return rawBaseUrl.trim().replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
+  return rawBaseUrl
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/responses$/i, '');
+}
+
+function resolveAnthropicBase(rawBaseUrl: string): string {
+  return rawBaseUrl
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/v1\/messages$/i, '')
+    .replace(/\/messages$/i, '')
+    .replace(/\/v1$/i, '');
+}
+
+function buildAnthropicHeaders(apiKey: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    'x-api-key': apiKey,
+    'anthropic-version': '2023-06-01',
+  };
+  if (!getTauriInvoke()) {
+    headers['anthropic-dangerous-direct-browser-access'] = 'true';
+  }
+  return headers;
 }
 
 function extractApiError(status: number, body: string): string {
@@ -301,6 +421,95 @@ export async function callAiRaw(config: AiApiConfig, promptText: string, timeout
     return text;
   }
 
+  if (cfg.provider === 'openai-responses') {
+    const openaiBase = resolveOpenAiBase(base);
+    const url = `${openaiBase}/responses`;
+    const headers: Record<string, string> = {};
+    if (cfg.apiKey) {
+      headers.Authorization = `Bearer ${cfg.apiKey}`;
+    }
+    const body: Record<string, unknown> = {
+      model: cfg.model,
+      instructions: SYSTEM_PROMPT_ACG,
+      input: promptText,
+    };
+    const res = await postJsonRequest(url, body, headers, timeoutSecs);
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(extractApiError(res.status, res.body));
+    }
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(res.body) as Record<string, unknown>;
+    } catch {
+      throw new Error('接口返回的不是合法 JSON 响应');
+    }
+    let text = typeof parsed.output_text === 'string' ? parsed.output_text.trim() : '';
+    if (!text && Array.isArray(parsed.output)) {
+      const chunks: string[] = [];
+      for (const item of parsed.output) {
+        if (!item || typeof item !== 'object') continue;
+        const outObj = item as Record<string, unknown>;
+        if (!Array.isArray(outObj.content)) continue;
+        for (const c of outObj.content) {
+          if (!c || typeof c !== 'object') continue;
+          const part = c as Record<string, unknown>;
+          if (
+            (part.type === 'output_text' || part.type === 'text') &&
+            typeof part.text === 'string'
+          ) {
+            chunks.push(part.text);
+          }
+        }
+      }
+      text = chunks.join('').trim();
+    }
+    if (!text) {
+      throw new Error('AI 未返回有效内容，请重试或换个模型');
+    }
+    return text;
+  }
+
+  if (cfg.provider === 'anthropic') {
+    const anthropicBase = resolveAnthropicBase(base);
+    const url = `${anthropicBase}/v1/messages`;
+    const headers = buildAnthropicHeaders(cfg.apiKey);
+    const body = {
+      model: cfg.model,
+      max_tokens: 8192,
+      temperature: 0.2,
+      system: SYSTEM_PROMPT_ACG,
+      messages: [
+        {
+          role: 'user',
+          content: promptText,
+        },
+      ],
+    };
+    const res = await postJsonRequest(url, body, headers, timeoutSecs);
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(extractApiError(res.status, res.body));
+    }
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(res.body) as Record<string, unknown>;
+    } catch {
+      throw new Error('接口返回的不是合法 JSON 响应');
+    }
+    const content = Array.isArray(parsed.content) ? parsed.content : [];
+    const text = content
+      .map((c) => {
+        if (!c || typeof c !== 'object') return '';
+        const part = c as Record<string, unknown>;
+        return part.type === 'text' && typeof part.text === 'string' ? part.text : '';
+      })
+      .join('')
+      .trim();
+    if (!text) {
+      throw new Error('AI 未返回有效内容，请重试或换个模型');
+    }
+    return text;
+  }
+
   // OpenAI-compatible chat completions
   const openaiBase = resolveOpenAiBase(base);
   const url = `${openaiBase}/chat/completions`;
@@ -314,7 +523,7 @@ export async function callAiRaw(config: AiApiConfig, promptText: string, timeout
     messages: [
       {
         role: 'system',
-        content: '你是一个严谨的 ACG 资料整理助手。请严格按模板里的 _guide 规则补全字段，只返回合法的 JSON，不要输出多余解释，不确定就留空字符串 ""。',
+        content: SYSTEM_PROMPT_ACG,
       },
       {
         role: 'user',
@@ -421,7 +630,7 @@ export async function requestAiPatchCompletion(
   let searchCount = 0;
   let searchWarning: string | undefined;
 
-  if (cfg.provider === 'openai' && cfg.keenableSearch) {
+  if (cfg.provider !== 'gemini' && cfg.keenableSearch) {
     const query = buildSearchQueryFromTemplate(templateData, options?.targetTitle);
     if (query) {
       options?.onStatus?.('正在通过 Keenable 联网搜索...');
@@ -476,7 +685,10 @@ export async function fetchAiModels(
   if (!cfg.baseUrl.trim()) {
     throw new Error('请先填写接口地址（Base URL）');
   }
-  const needsKey = !(cfg.provider === 'openai' && isLocalEndpoint(cfg.baseUrl));
+  const needsKey = !(
+    (cfg.provider === 'openai' || cfg.provider === 'openai-responses') &&
+    isLocalEndpoint(cfg.baseUrl)
+  );
   if (needsKey && !cfg.apiKey.trim()) {
     throw new Error('请先填写 API Key');
   }
@@ -526,7 +738,43 @@ export async function fetchAiModels(
     return options;
   }
 
-  // OpenAI-compatible models list
+  if (cfg.provider === 'anthropic') {
+    const anthropicBase = resolveAnthropicBase(cfg.baseUrl);
+    const url = `${anthropicBase}/v1/models`;
+    const headers = buildAnthropicHeaders(cfg.apiKey);
+    const res = await getJsonRequest(url, headers, timeoutSecs);
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(extractApiError(res.status, res.body));
+    }
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(res.body) as Record<string, unknown>;
+    } catch {
+      throw new Error('接口返回的不是合法 JSON 响应');
+    }
+    const rawList = Array.isArray(parsed.data) ? parsed.data : [];
+    const seen = new Set<string>();
+    const options: AiModelOption[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object') continue;
+      const m = item as Record<string, unknown>;
+      const id = typeof m.id === 'string' ? m.id.trim() : '';
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const displayName = typeof m.display_name === 'string' ? m.display_name.trim() : '';
+      options.push({
+        id,
+        label: displayName && displayName !== id ? displayName : undefined,
+      });
+    }
+    if (options.length === 0) {
+      throw new Error('未获取到可用模型，请确认接口地址与密钥权限');
+    }
+    options.sort((a, b) => a.id.localeCompare(b.id));
+    return options;
+  }
+
+  // OpenAI-compatible / Responses models list
   const openaiBase = resolveOpenAiBase(cfg.baseUrl);
   const url = `${openaiBase}/models`;
   const headers: Record<string, string> = {};
