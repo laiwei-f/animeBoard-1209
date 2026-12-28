@@ -268,9 +268,11 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ open, onClose,
     setSaving(true);
     try {
       const nextProfiles = snapshotCurrentProfiles();
+      const latestStore = await loadAiConfigStore();
       const savedStore = await saveAiConfigStore({
         activeProfileId,
         profiles: nextProfiles,
+        ...(latestStore.patchWatch ? { patchWatch: latestStore.patchWatch } : {}),
       });
       onSaved?.(getActiveAiProfile(savedStore), savedStore);
       onClose();

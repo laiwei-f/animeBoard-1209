@@ -492,12 +492,20 @@ export function buildRangeTextFromPicked(entries: VolEntryWithIdx[]): string {
   VOL_KINDS.forEach((k) => {
     const nums = entries
       .filter((e) => e.kind === k)
-      .map((e) => Number(e.label.match(/\d+/)?.[0] || 0))
+      .map((e) => Number(e.label.match(/\d+(?:\.\d+)?/)?.[0] || 0))
+      .filter((n) => Number.isFinite(n) && n > 0)
       .sort((a, b) => a - b);
     let i = 0;
     while (i < nums.length) {
       let j = i;
-      while (j + 1 < nums.length && nums[j + 1] === nums[j] + 1) j++;
+      while (
+        j + 1 < nums.length &&
+        Number.isInteger(nums[j]) &&
+        Number.isInteger(nums[j + 1]) &&
+        nums[j + 1] === nums[j] + 1
+      ) {
+        j++;
+      }
       const seg = i === j ? `${nums[i]}` : `${nums[i]}~${nums[j]}`;
       parts.push(k === '正卷' ? `第${seg}卷` : `${k}${seg}`);
       i = j + 1;
@@ -565,6 +573,230 @@ export function toggleVolEntryPick(
   const cur = adaptedVolumes || [];
   const next = cur.includes(target.idx) ? cur.filter((x) => x !== target.idx) : [...cur, target.idx];
   return { adaptedVolumeIds: undefined, adaptedVolumes: next };
+}
+
+export interface AutoPickVolumesResult {
+  matched: VolEntryWithIdx[];
+  adaptedVolumeIds?: string[];
+  adaptedVolumes: number[];
+}
+
+function normSeriesMatchKey(raw?: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s·•・:：\-—_~～()（）[\]【】「」『』"']+/g, '');
+}
+
+function expandRangeNums(
+  text: string,
+  target: Set<number>
+): void {
+  // Handle explicit ranges like 1~6, 1-6, 1至6, 1到6, 第1卷~第6卷, 卷1~卷3
+  const rangeRe = /(\d+(?:\.\d+)?)\s*(?:卷|话|册|章|集|部|作|季)?\s*[~～\-–—至到]\s*(?:第|卷|话|册|章)?\s*(\d+(?:\.\d+)?)/g;
+  let stripped = text;
+  let rm: RegExpExecArray | null;
+  while ((rm = rangeRe.exec(text)) !== null) {
+    const a = Number(rm[1]);
+    const b = Number(rm[2]);
+    if (Number.isFinite(a) && Number.isFinite(b) && a >= 1 && b >= a && b - a <= 200) {
+      target.add(a);
+      target.add(b);
+      for (let n = Math.ceil(a); n <= Math.floor(b); n++) target.add(n);
+    }
+  }
+  stripped = stripped.replace(rangeRe, ' ');
+
+  // Handle single numbers left behind (e.g. 第18卷, 1、3、5卷, 卷4, 第1.5卷)
+  const numRe = /\d+(?:\.\d+)?/g;
+  let nm: RegExpExecArray | null;
+  while ((nm = numRe.exec(stripped)) !== null) {
+    const n = Number(nm[0]);
+    if (Number.isFinite(n) && n > 0 && n <= 2000) {
+      target.add(n);
+    }
+  }
+}
+
+export function matchVolEntriesFromRangeText(
+  entries: VolEntryWithIdx[],
+  rangeText?: string
+): AutoPickVolumesResult {
+  const empty: AutoPickVolumesResult = { matched: [], adaptedVolumes: [] };
+  if (entries.length === 0) return empty;
+  const raw = String(rangeText || '').trim();
+  if (!raw) return empty;
+  if (/^(无|暂无|未知|待定|不详|原创|动画原创|tv原创|[—\-]+)$/i.test(raw)) return empty;
+  if (/^(动画|tv)?原创/i.test(raw) && !/(改编|对应|取材)/.test(raw)) return empty;
+
+  const pickedIdxSet = new Set<number>();
+  let remaining = raw;
+
+  // 1) Match explicit non-main kinds first (前传/后传/外传/SP) so their numbers don't bleed into 正卷
+  const nonMainKinds = VOL_KINDS.filter((k) => k !== '正卷');
+  nonMainKinds.forEach((kind) => {
+    const kindEsc = kind.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const kindSegRe = new RegExp(
+      `${kindEsc}\\s*第?\\s*\\d+(?:\\s*(?:卷|话|册|章|集|部)?\\s*[~～\\-–—至到、,，/和及]\\s*第?\\s*\\d+)*\\s*(?:卷|话|册|章|集|部)?`,
+      'gi'
+    );
+    const kindNums = new Set<number>();
+    remaining = remaining.replace(kindSegRe, (seg) => {
+      expandRangeNums(seg, kindNums);
+      return ' ';
+    });
+    if (kindNums.size > 0) {
+      entries.forEach((en) => {
+        if (en.kind !== kind) return;
+        const num = Number(en.label.match(/\d+(?:\.\d+)?/)?.[0] || 0);
+        if (kindNums.has(num)) pickedIdxSet.add(en.idx);
+      });
+    }
+  });
+
+  // 2) Match main (正卷) numbers/ranges from remaining text
+  // Strip parenthetical explanations like （后扩充为第18卷相关） only if they mention "扩充"/"相关"
+  const cleanedMain = remaining
+    .replace(/[（(][^）)]*(?:扩充|相关|原创|参考)[^）)]*[）)]/g, ' ')
+    .trim();
+  const hasExplicitUnit = /(第\s*\d+|卷\s*\d+|\d+\s*(?:卷|话|册|章|集|部|作|季)|^\s*\d+(?:\s*[~～\-–—至到、,，/]\s*\d+)*\s*$)/.test(
+    cleanedMain
+  );
+  if (hasExplicitUnit) {
+    const mainNums = new Set<number>();
+    // Prefer matching explicit unit clauses when present so dates, total counts, and secondary units don't leak in
+    const usesHua = entries.some((e) => e.label.includes('话'));
+    const usesZhang = entries.some((e) => e.label.includes('章'));
+    const usesBu = entries.some((e) => e.label.includes('部'));
+    const usesPian = entries.some((e) => e.label.includes('篇'));
+    const sanitizedForNums = cleanedMain
+      .replace(/\b\d{4}\s*年(?:\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?)?/g, ' ')
+      .replace(/\d{1,2}\s*月\s*\d{1,2}\s*日/g, ' ')
+      .replace(/(?:全|共|合计|总计)\s*\d+\s*[卷话册集部篇回章]/g, ' ')
+      .replace(/含\s*\d+\s*(?:话|集|篇|章|部|个)/g, ' ')
+      .replace(/\d+\s*(?:篇|个)(?:短篇|番外|故事)?/g, (m) => (usesPian ? m : ' '))
+      .replace(/第?\s*\d+(?:\s*(?:卷|话|册|章|集|部|季|期)?\s*[~～\-–—至到]\s*(?:第|卷|话|册|章|集|部|季|期)?\s*\d+)?\s*(?:集|期|季)/g, ' ')
+      .replace(/第?\s*\d+(?:\s*[~～\-–—至到]\s*(?:第|话)?\s*\d+)?\s*话中?/g, (m) => (usesHua ? m : ' '))
+      .replace(/第?\s*\d+(?:\s*[~～\-–—至到]\s*(?:第|章)?\s*\d+)?\s*章/g, (m) => (usesZhang ? m : ' '))
+      .replace(/第?\s*\d+(?:\s*[~～\-–—至到]\s*(?:第|部)?\s*\d+)?\s*部/g, (m) => (usesBu ? m : ' '));
+    expandRangeNums(sanitizedForNums, mainNums);
+    if (mainNums.size > 0) {
+      entries.forEach((en) => {
+        if (en.kind !== '正卷') return;
+        const num = Number(en.label.match(/\d+(?:\.\d+)?/)?.[0] || 0);
+        if (mainNums.has(num)) pickedIdxSet.add(en.idx);
+      });
+    }
+  }
+
+  // 3) Fallback: direct volume title match (when no numeric match succeeded)
+  if (pickedIdxSet.size === 0) {
+    const normRange = normSeriesMatchKey(raw);
+    if (normRange.length >= 2) {
+      entries.forEach((en) => {
+        const normName = normSeriesMatchKey(en.name);
+        if (normName.length >= 2 && normRange.includes(normName)) {
+          pickedIdxSet.add(en.idx);
+        }
+      });
+    }
+  }
+
+  if (pickedIdxSet.size === 0) return empty;
+
+  const matched = entries.filter((en) => pickedIdxSet.has(en.idx));
+  const allHaveIds = entries.every((en) => Boolean(en.id));
+  if (allHaveIds) {
+    return {
+      matched,
+      adaptedVolumeIds: matched.map((en) => en.id!).filter(Boolean),
+      adaptedVolumes: [],
+    };
+  }
+  return {
+    matched,
+    adaptedVolumeIds: undefined,
+    adaptedVolumes: matched.map((en) => en.idx),
+  };
+}
+
+export function findMatchingSeriesSources(
+  sources: SeriesSource[] | undefined,
+  seriesName?: string,
+  title?: string
+): SeriesSource[] {
+  if (!Array.isArray(sources) || sources.length === 0) return [];
+  const sKey = normSeriesMatchKey(seriesName);
+  const tKey = normSeriesMatchKey(title);
+  if (!sKey && !tKey) return [];
+  const exact = sources.filter((src) => {
+    const srcSeries = normSeriesMatchKey(src.seriesName);
+    const srcTitle = normSeriesMatchKey(src.title);
+    if (sKey && srcSeries && srcSeries === sKey) return true;
+    if (sKey && srcTitle && srcTitle === sKey) return true;
+    if (!sKey && tKey && (srcSeries === tKey || srcTitle === tKey)) return true;
+    return false;
+  });
+  return exact;
+}
+
+export function resolveBestAdaptSource(
+  sources: SeriesSource[] | undefined,
+  opts: {
+    explicitSourceId?: string;
+    seriesName?: string;
+    title?: string;
+    existingAdaptations?: AdaptationItem[];
+    rangeText?: string;
+  }
+): SeriesSource | undefined {
+  if (!Array.isArray(sources) || sources.length === 0) return undefined;
+  if (opts.explicitSourceId) {
+    const exact = sources.find((s) => s.id === opts.explicitSourceId);
+    if (exact) return exact;
+  }
+
+  const candidateMap = new Map<string, SeriesSource>();
+  findMatchingSeriesSources(sources, opts.seriesName, opts.title).forEach((s) => {
+    candidateMap.set(s.id, s);
+  });
+  (opts.existingAdaptations || []).forEach((ad) => {
+    const found = sources.find((s) => s.id === ad.sourceId);
+    if (found) candidateMap.set(found.id, found);
+  });
+
+  const candidates = Array.from(candidateMap.values());
+  if (candidates.length === 0) return undefined;
+  if (candidates.length === 1) return candidates[0];
+
+  const r = String(opts.rangeText || '');
+  if (r.includes('话') && !r.includes('卷')) {
+    const manga = candidates.find((s) => s.type === '漫画' || s.unit === '话');
+    if (manga) return manga;
+  }
+  if (r.includes('卷') || r.includes('册')) {
+    const novel = candidates.find(
+      (s) => s.type === '轻小说' || s.type === '小说' || s.unit === '卷'
+    );
+    if (novel) return novel;
+  }
+  if (r.includes('章')) {
+    const game = candidates.find((s) => s.type === '游戏' || s.unit === '章');
+    if (game) return game;
+  }
+
+  // Prefer already linked adaptation source
+  for (const ad of opts.existingAdaptations || []) {
+    const found = candidateMap.get(ad.sourceId);
+    if (found) return found;
+  }
+
+  return (
+    candidates.find((s) => s.type === '轻小说') ||
+    candidates.find((s) => s.type === '小说') ||
+    candidates.find((s) => s.type === '漫画') ||
+    candidates[0]
+  );
 }
 
 export function resolveAdaptedVolIndices(

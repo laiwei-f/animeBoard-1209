@@ -1215,6 +1215,140 @@ async fn cmd_save_ai_config(app: tauri::AppHandle, json: String) -> Result<(), S
     Ok(())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AiPatchDownloadCandidate {
+    path: String,
+    file_name: String,
+    dir: String,
+    modified_ms: u64,
+    size: u64,
+    content: String,
+}
+
+#[tauri::command]
+async fn cmd_get_default_download_dir() -> Result<String, String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(up) = std::env::var_os("USERPROFILE") {
+        candidates.push(PathBuf::from(up).join("Downloads"));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(home).join("Downloads"));
+    }
+    if let (Some(drive), Some(path)) = (std::env::var_os("HOMEDRIVE"), std::env::var_os("HOMEPATH")) {
+        let mut p = PathBuf::from(drive);
+        p.push(path);
+        p.push("Downloads");
+        candidates.push(p);
+    }
+    for p in candidates {
+        if p.is_dir() {
+            return Ok(p.to_string_lossy().to_string());
+        }
+    }
+    Ok(String::new())
+}
+
+#[tauri::command]
+async fn cmd_scan_ai_patch_downloads(
+    dirs: Vec<String>,
+    since_ms: u64,
+) -> Result<Vec<AiPatchDownloadCandidate>, String> {
+    const MAX_DIRS: usize = 10;
+    const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+    const MAX_RESULTS: usize = 8;
+
+    let mut seen_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut metas: Vec<(u64, u64, String, String, PathBuf)> = Vec::new();
+
+    for raw_dir in dirs {
+        if seen_dirs.len() >= MAX_DIRS {
+            break;
+        }
+        let trimmed = raw_dir.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let norm_key = if cfg!(target_os = "windows") {
+            trimmed.to_lowercase()
+        } else {
+            trimmed.to_string()
+        };
+        if !seen_dirs.insert(norm_key) {
+            continue;
+        }
+        let dir_path = PathBuf::from(trimmed);
+        if !dir_path.is_dir() {
+            continue;
+        }
+        let dir_str = dir_path.to_string_lossy().to_string();
+        let entries = match fs::read_dir(&dir_path) {
+            Ok(it) => it,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let file_type = match entry.file_type() {
+                Ok(ft) => ft,
+                Err(_) => continue,
+            };
+            if !file_type.is_file() {
+                continue;
+            }
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            if !file_name.to_lowercase().ends_with(".json") {
+                continue;
+            }
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let size = meta.len();
+            if size == 0 || size > MAX_FILE_BYTES {
+                continue;
+            }
+            let modified_ms = match meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            {
+                Some(d) => d.as_millis() as u64,
+                None => continue,
+            };
+            if since_ms > 0 && modified_ms < since_ms {
+                continue;
+            }
+            metas.push((modified_ms, size, file_name, dir_str.clone(), path));
+        }
+    }
+
+    metas.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let mut results: Vec<AiPatchDownloadCandidate> = Vec::new();
+    for (modified_ms, size, file_name, dir, path) in metas {
+        if results.len() >= MAX_RESULTS {
+            break;
+        }
+        let content = match fs::read_to_string(&path) {
+            Ok(c) => c,
+            Err(_) => continue,
+        };
+        if content.trim().is_empty() {
+            continue;
+        }
+        results.push(AiPatchDownloadCandidate {
+            path: path.to_string_lossy().to_string(),
+            file_name,
+            dir,
+            modified_ms,
+            size,
+            content,
+        });
+    }
+
+    Ok(results)
+}
+
 fn run_ai_curl_request(
     app: &tauri::AppHandle,
     method: &str,
@@ -8315,6 +8449,8 @@ pub fn run() {
             cmd_save_network_config,
             cmd_get_ai_config,
             cmd_save_ai_config,
+            cmd_get_default_download_dir,
+            cmd_scan_ai_patch_downloads,
             cmd_ai_complete,
             cmd_ai_get,
             cmd_detect_windows_proxy,

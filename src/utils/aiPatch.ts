@@ -1,4 +1,5 @@
 import type {
+  AdaptationItem,
   AnimeItem,
   EntryKind,
   EpisodeInfo,
@@ -13,9 +14,12 @@ import { normalizeLinkList } from './links';
 import {
   buildRangeTextFromPicked,
   filterPickedVolEntries,
+  findMatchingSeriesSources,
   getVolEntries,
+  matchVolEntriesFromRangeText,
   normalizeVolumes,
   readKindTotal,
+  resolveBestAdaptSource,
   VOL_KINDS,
 } from './series';
 
@@ -30,6 +34,7 @@ export interface SourceAiPatchVolume {
 
 export interface SourceAiPatch {
   _block: 'series_source_patch';
+  _patchToken?: string;
   _guide: string;
   sourceId: string;
   seriesName: string;
@@ -69,8 +74,16 @@ export interface AnimeAiPatchExtra {
   episodeDetails: AnimeAiPatchExtraDetail[];
 }
 
+export interface AnimeAiPatchAdaptation {
+  sourceId: string;
+  sourceType: string;
+  sourceTitle: string;
+  rangeText: string;
+}
+
 export interface AnimeAiPatch {
   _block: 'anime_patch';
+  _patchToken?: string;
   _guide: string;
   animeId: string;
   title: string;
@@ -90,12 +103,44 @@ export interface AnimeAiPatch {
   totalEp: number;
   voiceActors: string[];
   links: LinkItem[];
+  adaptations?: AnimeAiPatchAdaptation[];
   episodes: AnimeAiPatchEpisode[];
   extraEpisodes: AnimeAiPatchExtra[];
 }
 
 const VALID_VOL_KINDS = new Set<string>(VOL_KINDS);
 const VALID_ENTRY_KINDS = new Set<string>(['main', 'spinoff', 'sub_spinoff', 'movie']);
+
+function isMovieLikeNewExtra(type: string, epNo: string, title: string): boolean {
+  const t = type.trim();
+  const e = epNo.trim();
+  const name = title.trim();
+  if (/(剧场版|剧场动画|电影版|movie|theatrical)/i.test(t) || /^(电影|剧场|film)$/i.test(t)) {
+    return true;
+  }
+  if (/(剧场版|电影版|theatrical)/i.test(e) || /^movie\b/i.test(e)) {
+    return true;
+  }
+  if (/^(剧场版|剧场动画|电影版|movie\b)/i.test(name)) {
+    return true;
+  }
+  return false;
+}
+
+function isBlankAnimePatchState(params: {
+  animeId?: string;
+  voiceActors?: unknown[];
+  episodes?: Array<{ title?: string; intro?: string }>;
+  extraEpisodes?: unknown[];
+}): boolean {
+  if (!String(params.animeId || '').trim()) return true;
+  const hasVa = Array.isArray(params.voiceActors) && params.voiceActors.length > 0;
+  const hasEpDetail =
+    Array.isArray(params.episodes) &&
+    params.episodes.some((ep) => Boolean(ep && ((ep.title || '').trim() || (ep.intro || '').trim())));
+  const hasExtra = Array.isArray(params.extraEpisodes) && params.extraEpisodes.length > 0;
+  return !hasVa && !hasEpDetail && !hasExtra;
+}
 
 export function sanitizeFileName(name: string): string {
   return String(name || 'data')
@@ -228,7 +273,7 @@ export function buildSourceAiPatch(src: SeriesSource): SourceAiPatch {
   return {
     _block: 'series_source_patch',
     _guide:
-      '请根据作品信息补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、sourceId、kind、volNo；2) note 填写作品简介/备注，startVol 为正卷起始卷号（默认1）；3) date 填写发售日期（支持 YYYY-MM-DD、YYYY-MM 或 YYYY）；4) intro 填写该卷简洁中文简介；5) links 为 [{"label":"名称","url":"网址"}]；6) 如不确定请留空字符串 ""，不要编造。',
+      '请根据作品信息补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、_patchToken（若有）、sourceId、kind、volNo；2) note 填写作品简介/备注，startVol 为正卷起始卷号（默认1）；3) date 填写发售日期（支持 YYYY-MM-DD、YYYY-MM 或 YYYY）；4) intro 填写该卷简洁中文简介；5) links 为 [{"label":"名称","url":"网址"}]；6) 如不确定请留空字符串 ""，不要编造。',
     sourceId: src.id,
     seriesName: src.seriesName || '',
     title: src.title || '',
@@ -457,13 +502,16 @@ export interface AnimeFormPatchState {
   links: LinkItem[];
   episodes: AnimeItem['episodes'];
   extraEpisodes: ExtraEpisode[];
+  adaptations?: AdaptationItem[];
   seriesSources?: SeriesSource[];
 }
 
-function hasPickedAdaptVolumes(ex: Pick<ExtraEpisode, 'adaptedVolumeIds' | 'adaptedVolumes'>): boolean {
+function hasPickedAdaptVolumes(
+  entry: Pick<AdaptationItem, 'adaptedVolumeIds' | 'adaptedVolumes'>
+): boolean {
   return (
-    (Array.isArray(ex.adaptedVolumeIds) && ex.adaptedVolumeIds.length > 0) ||
-    (Array.isArray(ex.adaptedVolumes) && ex.adaptedVolumes.length > 0)
+    (Array.isArray(entry.adaptedVolumeIds) && entry.adaptedVolumeIds.length > 0) ||
+    (Array.isArray(entry.adaptedVolumes) && entry.adaptedVolumes.length > 0)
   );
 }
 
@@ -474,6 +522,16 @@ function resolveExtraAdaptRange(ex: ExtraEpisode, sources?: SeriesSource[]): str
   const src = sources.find((s) => s.id === ex.adaptSourceId);
   if (!src) return '';
   const picked = filterPickedVolEntries(getVolEntries(src), ex.adaptedVolumeIds, ex.adaptedVolumes);
+  return buildRangeTextFromPicked(picked);
+}
+
+function resolveMainAdaptRange(ad: AdaptationItem, sources?: SeriesSource[]): string {
+  const manual = (ad.rangeText || '').trim();
+  if (manual) return manual;
+  if (!hasPickedAdaptVolumes(ad) || !Array.isArray(sources) || sources.length === 0) return '';
+  const src = sources.find((s) => s.id === ad.sourceId);
+  if (!src) return '';
+  const picked = filterPickedVolEntries(getVolEntries(src), ad.adaptedVolumeIds, ad.adaptedVolumes);
   return buildRangeTextFromPicked(picked);
 }
 
@@ -522,10 +580,34 @@ export function buildAnimeAiPatch(state: AnimeFormPatchState): AnimeAiPatch {
     };
   });
 
+  // Include linked adaptations, or matching series sources so AI can fill rangeText and auto-tick volumes
+  const patchAdaptations: AnimeAiPatchAdaptation[] = [];
+  const seenSrcIds = new Set<string>();
+  (state.adaptations || []).forEach((ad) => {
+    if (!ad.sourceId && !ad.sourceTitle) return;
+    if (ad.sourceId) seenSrcIds.add(ad.sourceId);
+    patchAdaptations.push({
+      sourceId: ad.sourceId || '',
+      sourceType: ad.sourceType || '',
+      sourceTitle: ad.sourceTitle || '',
+      rangeText: resolveMainAdaptRange(ad, state.seriesSources),
+    });
+  });
+  findMatchingSeriesSources(state.seriesSources, state.seriesName, state.title).forEach((src) => {
+    if (seenSrcIds.has(src.id)) return;
+    seenSrcIds.add(src.id);
+    patchAdaptations.push({
+      sourceId: src.id,
+      sourceType: src.type || '轻小说',
+      sourceTitle: src.title || '',
+      rangeText: '',
+    });
+  });
+
   return {
     _block: 'anime_patch',
     _guide:
-      '请根据番剧名称补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、animeId、epNo；2) startDate 填写 YYYY-MM-DD，regularAirTime 填写 HH:mm；3) entryKind 仅限 main/spinoff/sub_spinoff/movie；4) voiceActors 为中文声优名数组；5) episodes 填写正篇每集标题和简洁中文简介；6) extraEpisodes 为 OVA/OAD/SP/特别篇，请在 episodeDetails 中按 epNo(1~count) 完整逐集填写全部 count 集的真实 title 和简洁中文剧情 intro，严禁偷懒只填第1集就省略或留空后续集数（若某集数较多请把每集简介精简为 1~2 句以确保全部填完；若已知还有未列出的特典也可补充）；7) 不确定或查不到的字段请留空 ""，不要编造，也不要填「OVA第2期第1话」这类无意义占位词。',
+      '请根据番剧名称补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、_patchToken（若有）、animeId、sourceId、epNo；2) startDate 填写 YYYY-MM-DD，regularAirTime 填写 HH:mm；3) entryKind 仅限 main/spinoff/sub_spinoff/movie，请先查询核实后客观填写：确认为剧场版/院线电影时才设为 "movie"，TV 正传/外传/衍生外传按实际归属填写；totalEp 按实际集数/部数填写（例如单部电影填 1，多部/分章剧场版按实际部数填 2/3 等），已播完/已上映则将 isCompleted 设为 true 并填写 completedYear/completedMonth；4) voiceActors 为中文声优名数组；5) episodes 填写正篇每集标题和简洁中文简介（按实际集数填写）；6) extraEpisodes 仅用于 OVA/OAD/SP/特别篇，严禁把剧场版/电影/Movie 放进 extraEpisodes（剧场版需单独建条目），请在 episodeDetails 中按 epNo(1~count) 完整逐集填写全部 count 集的真实 title 和简洁中文剧情 intro，严禁偷懒只填第1集就省略或留空后续集数（若某集数较多请把每集简介精简为 1~2 句以确保全部填完；若已知还有未列出的 OVA/OAD/SP/特别篇也可补充）；7) 若包含 adaptations，请根据对应原作补全其 rangeText（如 "第1~6卷"、"第1~26话" 或 "第18卷"），导入时会自动勾选对应卷目；8) 不确定或查不到的字段请留空 ""，不要编造，也不要填「OVA第2期第1话」这类无意义占位词。',
     animeId: state.animeId || '',
     title: state.title || '',
     seriesName: state.seriesName || '',
@@ -544,6 +626,7 @@ export function buildAnimeAiPatch(state: AnimeFormPatchState): AnimeAiPatch {
     totalEp: totalCount,
     voiceActors: [...(state.voiceActors || [])],
     links: [...(state.links || [])],
+    ...(patchAdaptations.length > 0 ? { adaptations: patchAdaptations } : {}),
     episodes,
     extraEpisodes,
   };
@@ -594,8 +677,21 @@ export function computeAnimeAiPatchMerge(
   applyStr('completedYear', rawPatch.completedYear);
   applyStr('completedMonth', rawPatch.completedMonth);
 
+  const allowDefaultOverride =
+    overwrite ||
+    isBlankAnimePatchState({
+      animeId: curr.animeId,
+      voiceActors: curr.voiceActors,
+      episodes: curr.episodes,
+      extraEpisodes: curr.extraEpisodes,
+    });
+
   const incKind = cleanStr(rawPatch.entryKind);
-  if (VALID_ENTRY_KINDS.has(incKind) && overwrite && incKind !== curr.entryKind) {
+  if (
+    VALID_ENTRY_KINDS.has(incKind) &&
+    incKind !== curr.entryKind &&
+    (allowDefaultOverride || (curr.entryKind === 'main' && incKind === 'movie'))
+  ) {
     out.entryKind = incKind as EntryKind;
     changedCount += 1;
   }
@@ -611,14 +707,18 @@ export function computeAnimeAiPatchMerge(
     }
   }
 
-  if (typeof rawPatch.isCompleted === 'boolean' && overwrite && rawPatch.isCompleted !== curr.isCompleted) {
+  if (
+    typeof rawPatch.isCompleted === 'boolean' &&
+    rawPatch.isCompleted !== curr.isCompleted &&
+    (allowDefaultOverride || (!curr.isCompleted && rawPatch.isCompleted))
+  ) {
     out.isCompleted = rawPatch.isCompleted;
     changedCount += 1;
   }
 
   if (rawPatch.cycle !== undefined) {
     const num = Math.floor(Number(rawPatch.cycle));
-    if (Number.isFinite(num) && num >= 1 && overwrite && num !== curr.cycle) {
+    if (Number.isFinite(num) && num >= 1 && allowDefaultOverride && num !== curr.cycle) {
       out.cycle = num;
       changedCount += 1;
     }
@@ -626,7 +726,14 @@ export function computeAnimeAiPatchMerge(
 
   if (rawPatch.totalEp !== undefined) {
     const num = Math.floor(Number(rawPatch.totalEp));
-    if (Number.isFinite(num) && num >= 1 && num <= 500 && overwrite && num !== curr.totalEp) {
+    if (
+      Number.isFinite(num) &&
+      num >= 1 &&
+      num <= 500 &&
+      num !== curr.totalEp &&
+      (allowDefaultOverride ||
+        ((incKind === 'movie' || (!incKind && curr.entryKind === 'movie')) && curr.totalEp === 12))
+    ) {
       out.totalEp = num;
       changedCount += 1;
     }
@@ -751,6 +858,118 @@ export function computeAnimeAiPatchMerge(
     }
   }
 
+  // Merge main adaptations & auto-tick matching volumes from local SeriesSource entries
+  let autoPickedVolCount = 0;
+  let adaptUpdated = 0;
+  const effectiveSeriesName = (typeof out.seriesName === 'string' ? out.seriesName : curr.seriesName) || '';
+  const effectiveTitle = (typeof out.title === 'string' ? out.title : curr.title) || '';
+  const nextAdaptations: AdaptationItem[] = (curr.adaptations || []).map((ad) => ({
+    ...ad,
+    ...(Array.isArray(ad.adaptedVolumeIds) ? { adaptedVolumeIds: [...ad.adaptedVolumeIds] } : {}),
+    ...(Array.isArray(ad.adaptedVolumes) ? { adaptedVolumes: [...ad.adaptedVolumes] } : {}),
+  }));
+
+  if (Array.isArray(rawPatch.adaptations) && Array.isArray(curr.seriesSources) && curr.seriesSources.length > 0) {
+    const normTitleKey = (s: string) => s.trim().toLowerCase().replace(/\s+/g, '');
+    const isMatchedDiscontinuous = (matched: Array<{ kind: VolKind; label: string }>): boolean => {
+      const byKind = new Map<VolKind, number[]>();
+      matched.forEach((en) => {
+        const num = Number(en.label.match(/\d+(?:\.\d+)?/)?.[0] || 0);
+        if (!Number.isFinite(num) || num <= 0) return;
+        const arr = byKind.get(en.kind) || [];
+        arr.push(num);
+        byKind.set(en.kind, arr);
+      });
+      for (const nums of byKind.values()) {
+        nums.sort((a, b) => a - b);
+        for (let i = 1; i < nums.length; i++) {
+          if (Math.floor(nums[i]) - Math.floor(nums[i - 1]) > 1) return true;
+        }
+      }
+      return false;
+    };
+    rawPatch.adaptations.forEach((entry) => {
+      if (!entry || typeof entry !== 'object') return;
+      const obj = entry as Record<string, unknown>;
+      const incSourceId = cleanStr(obj.sourceId);
+      const incTitle = cleanStr(obj.sourceTitle);
+      const incRange = cleanStr(obj.rangeText);
+      if (!incRange && !incSourceId && !incTitle) return;
+
+      let adIdx = incSourceId
+        ? nextAdaptations.findIndex((a) => a.sourceId === incSourceId)
+        : -1;
+      if (adIdx === -1 && incTitle) {
+        adIdx = nextAdaptations.findIndex(
+          (a) => normTitleKey(a.sourceTitle) === normTitleKey(incTitle)
+        );
+      }
+
+      if (adIdx !== -1) {
+        const targetAd = nextAdaptations[adIdx];
+        const srcObj = curr.seriesSources!.find((s) => s.id === targetAd.sourceId);
+        let changed = false;
+        const hasExistingPicked = hasPickedAdaptVolumes(targetAd);
+        const hasExistingRange = Boolean(targetAd.rangeText?.trim()) || hasExistingPicked;
+        if (incRange && (!hasExistingRange || (overwrite && targetAd.rangeText !== incRange))) {
+          targetAd.rangeText = incRange;
+          changed = true;
+        }
+        const effectiveRange = targetAd.rangeText?.trim() || incRange;
+        if (srcObj && effectiveRange && (!hasExistingPicked || (overwrite && Boolean(incRange)))) {
+          const pickRes = matchVolEntriesFromRangeText(getVolEntries(srcObj), effectiveRange);
+          if (pickRes.matched.length > 0) {
+            targetAd.adaptedVolumeIds = pickRes.adaptedVolumeIds;
+            targetAd.adaptedVolumes = pickRes.adaptedVolumes;
+            targetAd.isDiscontinuous = isMatchedDiscontinuous(pickRes.matched);
+            if (!targetAd.rangeText?.trim()) {
+              targetAd.rangeText = buildRangeTextFromPicked(pickRes.matched);
+            }
+            autoPickedVolCount += pickRes.matched.length;
+            changed = true;
+          }
+        }
+        if (changed) {
+          adaptUpdated += 1;
+          changedCount += 1;
+        }
+      } else if (incRange) {
+        const srcObj =
+          (incSourceId ? curr.seriesSources!.find((s) => s.id === incSourceId) : undefined) ||
+          (incTitle
+            ? curr.seriesSources!.find(
+                (s) => normTitleKey(s.title) === normTitleKey(incTitle)
+              )
+            : undefined);
+        if (!srcObj) return;
+        const pickRes = matchVolEntriesFromRangeText(getVolEntries(srcObj), incRange);
+        nextAdaptations.push({
+          sourceId: srcObj.id,
+          sourceType: srcObj.type || '轻小说',
+          sourceTitle: srcObj.title || '',
+          unit: srcObj.unit || '卷',
+          rangeText: incRange || buildRangeTextFromPicked(pickRes.matched),
+          isDiscontinuous: isMatchedDiscontinuous(pickRes.matched),
+          note: '',
+          ...(pickRes.matched.length > 0
+            ? {
+                adaptedVolumeIds: pickRes.adaptedVolumeIds,
+                adaptedVolumes: pickRes.adaptedVolumes,
+              }
+            : { adaptedVolumes: [] }),
+        });
+        if (pickRes.matched.length > 0) {
+          autoPickedVolCount += pickRes.matched.length;
+        }
+        adaptUpdated += 1;
+        changedCount += 1;
+      }
+    });
+    if (adaptUpdated > 0) {
+      out.adaptations = nextAdaptations;
+    }
+  }
+
   // Merge extraEpisodes by matching (type + epNo) or position without touching watched/notes
   let extraUpdated = 0;
   let extraDetailUpdated = 0;
@@ -773,6 +992,8 @@ export function computeAnimeAiPatchMerge(
         ...ex,
         links: normalizeLinkList(ex),
         notes: Array.isArray(ex.notes) ? [...ex.notes] : [],
+        ...(Array.isArray(ex.adaptedVolumeIds) ? { adaptedVolumeIds: [...ex.adaptedVolumeIds] } : {}),
+        ...(Array.isArray(ex.adaptedVolumes) ? { adaptedVolumes: [...ex.adaptedVolumes] } : {}),
         episodeDetails: clonedDetails,
       };
     });
@@ -788,7 +1009,7 @@ export function computeAnimeAiPatchMerge(
         if (!dEntry || typeof dEntry !== 'object') return;
         const dObj = dEntry as Record<string, unknown>;
         const dNo = Math.floor(Number(dObj.epNo));
-        if (!Number.isFinite(dNo) || dNo < 1) return;
+        if (!Number.isFinite(dNo) || dNo < 1 || dNo > 100) return;
         // Internal extraEpisodes.episodeDetails is keyed by 0-based subIdx
         const subIdx = dNo - 1;
         const dTitle = cleanStr(dObj.title);
@@ -844,6 +1065,7 @@ export function computeAnimeAiPatchMerge(
     };
 
     const normKey = (s: string) => s.trim().toLowerCase();
+    const normEpNoKey = (s: string) => s.trim().toLowerCase().replace(/\s+/g, '');
     const matchedIndices = new Set<number>();
 
     rawPatch.extraEpisodes.forEach((entry, idx) => {
@@ -857,14 +1079,14 @@ export function computeAnimeAiPatchMerge(
       const incCount = Math.max(1, Math.floor(Number(obj.count) || 1));
       const incLinks = cleanPatchLinks(obj.links);
 
-      // Pass 1: exact match on (type + epNo)
+      // Pass 1: exact match on (type + epNo), ignoring case & spaces
       let matchIdx = incEpNo
         ? nextExtras.findIndex(
             (ex, i) =>
               !matchedIndices.has(i) &&
               Boolean(ex.epNo?.trim()) &&
               normKey(ex.type) === normKey(incType) &&
-              ex.epNo.trim() === incEpNo
+              normEpNoKey(ex.epNo) === normEpNoKey(incEpNo)
           )
         : -1;
       // Pass 2: positional fallback when incoming or existing epNo is blank
@@ -891,11 +1113,39 @@ export function computeAnimeAiPatchMerge(
           target.airDate = incDate;
           changed = true;
         }
-        const hasExistingAdapt =
-          Boolean(target.adaptRange?.trim()) || hasPickedAdaptVolumes(target);
+        const hasExistingPicked = hasPickedAdaptVolumes(target);
+        const hasExistingAdapt = Boolean(target.adaptRange?.trim()) || hasExistingPicked;
         if (incRange && (!hasExistingAdapt || (overwrite && target.adaptRange !== incRange))) {
           target.adaptRange = incRange;
           changed = true;
+        }
+        const effectiveRange = target.adaptRange?.trim() || incRange;
+        if (
+          effectiveRange &&
+          (!hasExistingPicked || (overwrite && Boolean(incRange))) &&
+          Array.isArray(curr.seriesSources) &&
+          curr.seriesSources.length > 0
+        ) {
+          const targetSource = resolveBestAdaptSource(curr.seriesSources, {
+            explicitSourceId: target.adaptSourceId,
+            seriesName: effectiveSeriesName,
+            title: effectiveTitle,
+            existingAdaptations: nextAdaptations,
+            rangeText: effectiveRange,
+          });
+          if (targetSource) {
+            const pickRes = matchVolEntriesFromRangeText(
+              getVolEntries(targetSource),
+              effectiveRange
+            );
+            if (pickRes.matched.length > 0) {
+              target.adaptSourceId = targetSource.id;
+              target.adaptedVolumeIds = pickRes.adaptedVolumeIds;
+              target.adaptedVolumes = pickRes.adaptedVolumes;
+              autoPickedVolCount += pickRes.matched.length;
+              changed = true;
+            }
+          }
         }
         if (incLinks.length > 0) {
           if ((target.links || []).length === 0) {
@@ -914,6 +1164,13 @@ export function computeAnimeAiPatchMerge(
           }
         }
         if (mergeExtraDetailsInto(target.episodeDetails, obj.episodeDetails, false)) {
+          const maxDetailNo = Math.min(
+            100,
+            Object.keys(target.episodeDetails).reduce((mx, k) => Math.max(mx, Number(k) + 1), 0)
+          );
+          if (maxDetailNo > (Number(target.count) || 1)) {
+            target.count = maxDetailNo;
+          }
           changed = true;
         }
         if (changed) {
@@ -921,16 +1178,44 @@ export function computeAnimeAiPatchMerge(
           changedCount += 1;
         }
       } else if (
-        incEpNo ||
-        incTitle ||
-        incDate ||
-        incLinks.length > 0 ||
-        (Array.isArray(obj.episodeDetails) && obj.episodeDetails.length > 0)
+        !isMovieLikeNewExtra(incType, incEpNo, incTitle) &&
+        (incEpNo ||
+          incTitle ||
+          incDate ||
+          incLinks.length > 0 ||
+          (Array.isArray(obj.episodeDetails) && obj.episodeDetails.length > 0))
       ) {
         const detailsObj: Record<number, { title: string; intro: string; links: LinkItem[]; notes: string[] }> = {};
         mergeExtraDetailsInto(detailsObj, obj.episodeDetails, true);
         const maxDetailIdx = Object.keys(detailsObj).reduce((mx, k) => Math.max(mx, Number(k) + 1), 0);
         const newCount = Math.max(incCount, Math.min(100, maxDetailIdx));
+        let newAdaptSourceId: string | undefined;
+        let newAdaptedVolumeIds: string[] | undefined;
+        let newAdaptedVolumes: number[] | undefined;
+        if (
+          incRange &&
+          Array.isArray(curr.seriesSources) &&
+          curr.seriesSources.length > 0
+        ) {
+          const targetSource = resolveBestAdaptSource(curr.seriesSources, {
+            seriesName: effectiveSeriesName,
+            title: effectiveTitle,
+            existingAdaptations: nextAdaptations,
+            rangeText: incRange,
+          });
+          if (targetSource) {
+            const pickRes = matchVolEntriesFromRangeText(
+              getVolEntries(targetSource),
+              incRange
+            );
+            if (pickRes.matched.length > 0) {
+              newAdaptSourceId = targetSource.id;
+              newAdaptedVolumeIds = pickRes.adaptedVolumeIds;
+              newAdaptedVolumes = pickRes.adaptedVolumes;
+              autoPickedVolCount += pickRes.matched.length;
+            }
+          }
+        }
         const newIdx = nextExtras.push({
           type: incType,
           epNo: incEpNo || incType,
@@ -939,6 +1224,9 @@ export function computeAnimeAiPatchMerge(
           count: newCount,
           watched: 0,
           adaptRange: incRange,
+          ...(newAdaptSourceId ? { adaptSourceId: newAdaptSourceId } : {}),
+          ...(newAdaptedVolumeIds !== undefined ? { adaptedVolumeIds: newAdaptedVolumeIds } : {}),
+          ...(newAdaptedVolumes !== undefined ? { adaptedVolumes: newAdaptedVolumes } : {}),
           links: incLinks,
           notes: [],
           episodeDetails: detailsObj,
@@ -964,6 +1252,9 @@ export function computeAnimeAiPatchMerge(
         ? `特典 ${extraUpdated} 条（含 ${extraDetailUpdated} 集详情）`
         : `特典 ${extraUpdated} 条`
     );
+  }
+  if (autoPickedVolCount > 0) {
+    bits.push(`自动勾选 ${autoPickedVolCount} 卷`);
   }
   return {
     patch: out,
@@ -1240,9 +1531,22 @@ export function buildAiPatchPreview(
   };
   pushBasic(diffStrField('作品标题', tpl.title as string, rawPatch.title, overwrite));
   pushBasic(diffStrField('所属系列', tpl.seriesName as string, rawPatch.seriesName, overwrite));
+  const allowDefaultOverride =
+    overwrite ||
+    isBlankAnimePatchState({
+      animeId: tpl.animeId as string,
+      voiceActors: tpl.voiceActors as unknown[],
+      episodes: tpl.episodes as Array<{ title?: string; intro?: string }>,
+      extraEpisodes: tpl.extraEpisodes as unknown[],
+    });
+
   const incKind = cleanStr(rawPatch.entryKind);
   const curKind = cleanStr(tpl.entryKind);
-  if (VALID_ENTRY_KINDS.has(incKind) && overwrite && incKind !== curKind) {
+  if (
+    VALID_ENTRY_KINDS.has(incKind) &&
+    incKind !== curKind &&
+    (allowDefaultOverride || (curKind === 'main' && incKind === 'movie'))
+  ) {
     basicFields.push({
       label: '系列定位',
       kind: 'replace',
@@ -1265,7 +1569,11 @@ export function buildAiPatchPreview(
   }
   pushBasic(diffStrField('时间线/剧情简述', tpl.storyTimelineDesc as string, rawPatch.storyTimelineDesc, overwrite));
   pushBasic(diffStrField('衍生锚点说明', tpl.spinoffAnchorNote as string, rawPatch.spinoffAnchorNote, overwrite));
-  if (typeof rawPatch.isCompleted === 'boolean' && overwrite && rawPatch.isCompleted !== Boolean(tpl.isCompleted)) {
+  if (
+    typeof rawPatch.isCompleted === 'boolean' &&
+    rawPatch.isCompleted !== Boolean(tpl.isCompleted) &&
+    (allowDefaultOverride || (!tpl.isCompleted && rawPatch.isCompleted))
+  ) {
     basicFields.push({
       label: '完结状态',
       kind: 'replace',
@@ -1280,7 +1588,7 @@ export function buildAiPatchPreview(
   if (rawPatch.cycle !== undefined) {
     const num = Math.floor(Number(rawPatch.cycle));
     const curCycle = Math.max(1, Number(tpl.cycle) || 7);
-    if (Number.isFinite(num) && num >= 1 && overwrite && num !== curCycle) {
+    if (Number.isFinite(num) && num >= 1 && allowDefaultOverride && num !== curCycle) {
       basicFields.push({
         label: '更新周期',
         kind: 'replace',
@@ -1292,7 +1600,14 @@ export function buildAiPatchPreview(
   if (rawPatch.totalEp !== undefined) {
     const num = Math.floor(Number(rawPatch.totalEp));
     const curTotal = Math.max(1, Number(tpl.totalEp) || 1);
-    if (Number.isFinite(num) && num >= 1 && num <= 500 && overwrite && num !== curTotal) {
+    if (
+      Number.isFinite(num) &&
+      num >= 1 &&
+      num <= 500 &&
+      num !== curTotal &&
+      (allowDefaultOverride ||
+        ((incKind === 'movie' || (!incKind && curKind === 'movie')) && curTotal === 12))
+    ) {
       basicFields.push({
         label: '正篇总集数',
         kind: 'replace',
@@ -1303,6 +1618,31 @@ export function buildAiPatchPreview(
   }
   pushBasic(diffStringArrayField('声优列表', tpl.voiceActors as string[], rawPatch.voiceActors, overwrite));
   pushBasic(diffLinksField('相关链接', tpl.links as LinkItem[], rawPatch.links, overwrite));
+
+  // Preview main adaptation range updates (auto-ticks matching local volumes on apply)
+  if (Array.isArray(rawPatch.adaptations)) {
+    const normTitleKey = (s: string) => s.trim().toLowerCase().replace(/\s+/g, '');
+    const tplAds = Array.isArray(tpl.adaptations) ? (tpl.adaptations as AnimeAiPatchAdaptation[]) : [];
+    rawPatch.adaptations.forEach((entry) => {
+      if (!entry || typeof entry !== 'object') return;
+      const obj = entry as Record<string, unknown>;
+      const incId = cleanStr(obj.sourceId);
+      const incTitle = cleanStr(obj.sourceTitle);
+      const curAd =
+        (incId ? tplAds.find((a) => a.sourceId === incId) : undefined) ||
+        (incTitle ? tplAds.find((a) => normTitleKey(a.sourceTitle) === normTitleKey(incTitle)) : undefined);
+      if (!curAd) return;
+      const labelTitle = incTitle || curAd.sourceTitle || '系列原作';
+      const labelType = cleanStr(obj.sourceType) || curAd.sourceType || '';
+      const diff = diffStrField(
+        `改编范围（${labelType ? `${labelType}·` : ''}${labelTitle}）`,
+        curAd.rangeText,
+        obj.rangeText,
+        overwrite
+      );
+      if (diff) basicFields.push(diff);
+    });
+  }
 
   // Main episodes
   const tplEps = Array.isArray(tpl.episodes) ? (tpl.episodes as AnimeAiPatchEpisode[]) : [];
@@ -1342,6 +1682,7 @@ export function buildAiPatchPreview(
   // Extra tracks (OVA / OAD / SP / special)
   const tplExtras = Array.isArray(tpl.extraEpisodes) ? (tpl.extraEpisodes as AnimeAiPatchExtra[]) : [];
   const normKey = (s: string) => s.trim().toLowerCase();
+  const normEpNoKey = (s: string) => s.trim().toLowerCase().replace(/\s+/g, '');
   const matchedIndices = new Set<number>();
   const extras: AiPatchExtraDiff[] = [];
   let extraDetailCount = 0;
@@ -1360,7 +1701,7 @@ export function buildAiPatchPreview(
               !matchedIndices.has(i) &&
               Boolean(ex.epNo?.trim()) &&
               normKey(ex.type) === normKey(incType) &&
-              ex.epNo.trim() === incEpNo
+              normEpNoKey(ex.epNo) === normEpNoKey(incEpNo)
           )
         : -1;
       if (matchIdx === -1 && idx < tplExtras.length && !matchedIndices.has(idx)) {
@@ -1394,7 +1735,7 @@ export function buildAiPatchPreview(
             if (!dEntry || typeof dEntry !== 'object') return;
             const dObj = dEntry as Record<string, unknown>;
             const dNo = Math.floor(Number(dObj.epNo));
-            if (!Number.isFinite(dNo) || dNo < 1) return;
+            if (!Number.isFinite(dNo) || dNo < 1 || dNo > 100) return;
             const curD = curDetailMap.get(dNo);
             const dFields: AiPatchFieldDiff[] = [];
             const dPush = (d: AiPatchFieldDiff | null) => {
@@ -1428,6 +1769,8 @@ export function buildAiPatchPreview(
           });
         }
       } else {
+        const incTitle = cleanStr(obj.title);
+        if (isMovieLikeNewExtra(incType, incEpNo, incTitle)) return;
         const fields: AiPatchFieldDiff[] = [];
         const push = (d: AiPatchFieldDiff | null) => {
           if (d) fields.push(d);
@@ -1444,7 +1787,7 @@ export function buildAiPatchPreview(
             if (!dEntry || typeof dEntry !== 'object') return;
             const dObj = dEntry as Record<string, unknown>;
             const dNo = Math.floor(Number(dObj.epNo));
-            if (!Number.isFinite(dNo) || dNo < 1) return;
+            if (!Number.isFinite(dNo) || dNo < 1 || dNo > 100) return;
             const dFields: AiPatchFieldDiff[] = [];
             const dPush = (d: AiPatchFieldDiff | null) => {
               if (d) dFields.push(d);

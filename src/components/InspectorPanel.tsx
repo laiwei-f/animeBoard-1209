@@ -1663,8 +1663,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                           </div>
                           {ad.note && <div className="text-[11px] text-zinc-500">{ad.note}</div>}
                           {volEntries.length > 0 && (
-                            <div className="text-[11px] text-zinc-600 pt-1 border-t border-amber-200/50">
-                              涉及卷目：{volEntries.map((en) => `${en.label}${en.name ? `《${en.name}》` : ''}`).join('、')}
+                            <div className="pt-1 border-t border-amber-200/50 flex flex-wrap items-center gap-1">
+                              <span className="text-[11px] font-medium text-amber-800/90 shrink-0">涉及卷目：</span>
+                              {volEntries.map((en, vIdx) => (
+                                <span
+                                  key={`${en.label}-${vIdx}`}
+                                  className="inline-flex items-baseline gap-1 px-1.5 py-0.5 rounded bg-amber-100/40 border border-amber-200/45 text-[11px] leading-[1.3] text-zinc-700"
+                                >
+                                  <span className="font-mono-num font-semibold text-amber-800">
+                                    {en.label.replace(/^第(\d+(?:[.\-]\d+)?)([卷话册集回篇])$/, '$2$1')}
+                                  </span>
+                                  {en.name && <span className="text-zinc-700">{en.name}</span>}
+                                </span>
+                              ))}
                             </div>
                           )}
                         </div>
@@ -1712,18 +1723,28 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                                   )}
                                 </div>
                                 {exVolEntries.length > 0 && (
-                                  <div className="text-[11px] text-zinc-700">
-                                    <span className={`font-medium ${exTone.text}`}>涉及卷目：</span>
-                                    <span>{exVolEntries.map((en) => `${en.label}${en.name ? `《${en.name}》` : ''}`).join('、')}</span>
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <span className={`text-[11px] font-medium shrink-0 ${exTone.text}`}>涉及卷目：</span>
+                                    {exVolEntries.map((en, vIdx) => (
+                                      <span
+                                        key={`${en.label}-${vIdx}`}
+                                        className={`inline-flex items-baseline gap-1 px-1.5 py-0.5 rounded border text-[11px] leading-[1.3] text-zinc-700 ${exTone.chipBg}`}
+                                      >
+                                        <span className={`font-mono-num font-semibold ${exTone.text}`}>
+                                          {en.label.replace(/^第(\d+(?:[.\-]\d+)?)([卷话册集回篇])$/, '$2$1')}
+                                        </span>
+                                        {en.name && <span className="text-zinc-700">{en.name}</span>}
+                                      </span>
+                                    ))}
                                   </div>
                                 )}
                                 {exNotes.length > 0 && (
                                   <div
-                                    className="flex items-start gap-1.5 pl-2 pr-1.5 py-1 border-l-2 border-emerald-400/80 bg-white/55 rounded-r-md"
+                                    className={`flex items-start gap-1.5 pl-2 pr-1.5 py-1 border-l-2 bg-white/70 rounded-r-md ${exTone.noteBorder}`}
                                     title="备注"
                                   >
                                     <StickyNote
-                                      className="w-3 h-3 text-emerald-600/90 shrink-0 mt-[3px]"
+                                      className={`w-3 h-3 shrink-0 mt-[3px] opacity-85 ${exTone.text}`}
                                       aria-label="备注"
                                     />
                                     <ul className="space-y-0.5 text-[11px] leading-[1.45] text-zinc-600 min-w-0 flex-1">
@@ -1733,7 +1754,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                                           className="whitespace-pre-wrap break-words flex items-start gap-1"
                                         >
                                           {exNotes.length > 1 && (
-                                            <span className="text-emerald-500/80 shrink-0">·</span>
+                                            <span className={`shrink-0 opacity-75 ${exTone.text}`}>·</span>
                                           )}
                                           <span className="min-w-0">{n}</span>
                                         </li>

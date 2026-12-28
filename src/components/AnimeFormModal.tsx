@@ -2670,6 +2670,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
             links,
             episodes: preservedEpisodes,
             extraEpisodes,
+            adaptations,
             seriesSources,
           })}
           saveHint="已看进度、个人笔记与封面不会被改动。"
@@ -2696,6 +2697,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                 links,
                 episodes: preservedEpisodes,
                 extraEpisodes,
+                adaptations,
                 seriesSources,
               },
               parsed,
@@ -2709,19 +2711,25 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
             if (p.storyOrder !== undefined) setStoryOrder(p.storyOrder);
             if (p.storyTimelineDesc !== undefined) setStoryTimelineDesc(p.storyTimelineDesc);
             if (p.spinoffAnchorNote !== undefined) setSpinoffAnchorNote(p.spinoffAnchorNote);
-            if (p.isCompleted !== undefined) setIsCompleted(p.isCompleted);
+            if (p.isCompleted !== undefined) {
+              setIsCompleted(p.isCompleted);
+              if (p.isCompleted && status === '养肥中' && fatteningSubStatus === '连载囤积中') {
+                setFatteningSubStatus('待完结补');
+              }
+            }
             if (p.completedYear !== undefined) setCompletedYear(p.completedYear);
             if (p.completedMonth !== undefined) setCompletedMonth(p.completedMonth);
             if (p.startDate !== undefined) setStartDate(p.startDate);
             if (p.regularAirTime !== undefined) setRegularAirTime(p.regularAirTime);
             if (p.cycle !== undefined) setCycle(p.cycle);
-            if (p.totalEp !== undefined && (isCompleted || knownPartsTotal === 0)) {
+            if (p.totalEp !== undefined && (p.isCompleted || isCompleted || knownPartsTotal === 0)) {
               setFirstSegTotalEp(p.totalEp);
             }
             if (p.voiceActors !== undefined) setVoiceActors(p.voiceActors);
             if (p.links !== undefined) setLinks(p.links);
             if (p.episodes !== undefined) setPreservedEpisodes(p.episodes);
             if (p.extraEpisodes !== undefined) setExtraEpisodes(p.extraEpisodes);
+            if (p.adaptations !== undefined) setAdaptations(p.adaptations);
             onToast(res.summary);
             return res.summary;
           }}

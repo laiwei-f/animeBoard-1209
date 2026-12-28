@@ -1,26 +1,34 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Copy,
   Download,
   Eye,
+  FolderOpen,
+  FolderPlus,
   Loader2,
   Maximize2,
+  RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import {
   type AiApiConfig,
   type AiConfigStore,
+  type AiPatchWatchConfig,
   getActiveAiProfile,
   getAiProviderMeta,
   hasUsableAiConfig,
   loadAiConfigStore,
   requestAiPatchCompletion,
+  sanitizeAiPatchWatchConfig,
   saveAiConfigStore,
 } from '../utils/aiConfig';
 import {
@@ -28,6 +36,18 @@ import {
   downloadAiPatchJson,
   parseAiPatchJson,
 } from '../utils/aiPatch';
+import {
+  attachPatchToken,
+  DEFAULT_AI_PATCH_WATCH_CONFIG,
+  fetchDefaultDownloadDir,
+  generatePatchToken,
+  getShortDirLabel,
+  type MatchedPatchDownload,
+  pickLocalDirectory,
+  resolveEffectiveWatchDirs,
+  scanMatchingPatchDownloads,
+} from '../utils/aiPatchWatch';
+import { getTauriInvoke } from '../utils/links';
 import { AiPatchPreviewModal } from './AiPatchPreviewModal';
 import { AiPatchPreviewView } from './AiPatchPreviewView';
 import { AiSettingsModal } from './AiSettingsModal';
@@ -71,11 +91,35 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
   const [aiSearchWarning, setAiSearchWarning] = useState('');
   const [viewMode, setViewMode] = useState<'preview' | 'raw'>('raw');
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
+  const [watchConfig, setWatchConfig] = useState<AiPatchWatchConfig>(DEFAULT_AI_PATCH_WATCH_CONFIG);
+  const [watchConfigLoaded, setWatchConfigLoaded] = useState(false);
+  const [defaultDownloadDir, setDefaultDownloadDir] = useState('');
+  const [watchPanelOpen, setWatchPanelOpen] = useState(false);
+  const [watchScanning, setWatchScanning] = useState(false);
+  const [watchHint, setWatchHint] = useState('');
+  const [watchError, setWatchError] = useState('');
+  const [detectedMatches, setDetectedMatches] = useState<MatchedPatchDownload[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const downloadTimerRef = useRef<number | null>(null);
+  const patchTokenRef = useRef<string>('');
+  const openedAtMsRef = useRef<number>(0);
+  const exportedJsonSetRef = useRef<Set<string>>(new Set());
+  const dismissedKeysRef = useRef<Set<string>>(new Set());
+  const scanningRef = useRef(false);
+  const isTauriEnv = Boolean(getTauriInvoke());
+
+  const effectiveWatchDirs = useMemo(
+    () => resolveEffectiveWatchDirs(watchConfig, defaultDownloadDir),
+    [watchConfig, defaultDownloadDir]
+  );
 
   useEffect(() => {
+    let cancelled = false;
     if (open) {
+      patchTokenRef.current = generatePatchToken();
+      openedAtMsRef.current = Date.now();
+      exportedJsonSetRef.current = new Set();
+      dismissedKeysRef.current = new Set();
       setPasteText('');
       setOverwrite(false);
       setErrorMsg('');
@@ -91,18 +135,38 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
       setAiSearchWarning('');
       setViewMode('raw');
       setPreviewModalOpen(false);
+      setWatchConfigLoaded(false);
+      setWatchPanelOpen(false);
+      setWatchScanning(false);
+      setWatchHint('');
+      setWatchError('');
+      setDetectedMatches([]);
       void loadAiConfigStore().then((store) => {
+        if (cancelled) return;
         setAiStore(store);
         setAiCfg(getActiveAiProfile(store));
+        setWatchConfig(
+          store.patchWatch
+            ? sanitizeAiPatchWatchConfig(store.patchWatch)
+            : DEFAULT_AI_PATCH_WATCH_CONFIG
+        );
+        setWatchConfigLoaded(true);
       });
+      if (isTauriEnv) {
+        void fetchDefaultDownloadDir().then((dir) => {
+          if (cancelled) return;
+          setDefaultDownloadDir(dir);
+        });
+      }
     }
     return () => {
+      cancelled = true;
       if (downloadTimerRef.current !== null) {
         window.clearTimeout(downloadTimerRef.current);
         downloadTimerRef.current = null;
       }
     };
-  }, [open]);
+  }, [open, isTauriEnv]);
 
   useEffect(() => {
     if (!open) return;
@@ -141,10 +205,208 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
     }
   }, [pasteText, templateData, overwrite]);
 
+  const runWatchScanRef = useRef<(mode: 'auto' | 'manual') => Promise<void>>(async () => {});
+
+  runWatchScanRef.current = async (mode: 'auto' | 'manual') => {
+    if (!open || !isTauriEnv || scanningRef.current) return;
+    if (mode === 'auto' && (!watchConfigLoaded || !watchConfig.enabled)) return;
+    const dirs = effectiveWatchDirs;
+    if (dirs.length === 0) {
+      if (mode === 'manual') {
+        setWatchError('尚未找到可检测的下载目录，请先选择主目录或添加备选文件夹');
+        setWatchHint('');
+      }
+      return;
+    }
+    scanningRef.current = true;
+    setWatchScanning(true);
+    setWatchError('');
+    try {
+      const sinceMs =
+        mode === 'manual' ? Math.max(0, Date.now() - 30 * 60 * 1000) : openedAtMsRef.current;
+      const hits = await scanMatchingPatchDownloads({
+        dirs,
+        sinceMs,
+        templateData,
+        targetTitle,
+        patchToken: patchTokenRef.current,
+        overwrite,
+        exportedJsonSet: exportedJsonSetRef.current,
+        dismissedKeys: dismissedKeysRef.current,
+      });
+      setDetectedMatches(hits);
+      if (mode === 'manual') {
+        if (hits.length > 0) {
+          setWatchHint(`已发现 ${hits.length} 个匹配文件`);
+        } else {
+          setWatchHint(`已检查 ${dirs.length} 个目录，暂未发现最近 30 分钟内的匹配补全文件`);
+        }
+      } else if (hits.length > 0) {
+        setWatchHint('');
+      }
+    } finally {
+      scanningRef.current = false;
+      setWatchScanning(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open || !isTauriEnv || !watchConfigLoaded || !watchConfig.enabled) return;
+    let timerId: number | null = null;
+    const scheduleScan = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        void runWatchScanRef.current('auto');
+      }, 260);
+    };
+    window.addEventListener('focus', scheduleScan);
+    document.addEventListener('visibilitychange', scheduleScan);
+    return () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      window.removeEventListener('focus', scheduleScan);
+      document.removeEventListener('visibilitychange', scheduleScan);
+    };
+  }, [open, isTauriEnv, watchConfigLoaded, watchConfig.enabled]);
+
   if (!open) return null;
 
+  const persistWatchConfig = async (next: AiPatchWatchConfig) => {
+    const clean = sanitizeAiPatchWatchConfig(next);
+    setWatchConfig(clean);
+    setWatchError('');
+    setWatchHint('');
+    const store = aiStore || (await loadAiConfigStore());
+    const nextStore = await saveAiConfigStore({
+      ...store,
+      patchWatch: clean,
+    });
+    setAiStore(nextStore);
+    if (nextStore.patchWatch) {
+      setWatchConfig(sanitizeAiPatchWatchConfig(nextStore.patchWatch));
+    }
+  };
+
+  const handleToggleWatchEnabled = (enabled: boolean) => {
+    void persistWatchConfig({ ...watchConfig, enabled });
+  };
+
+  const handlePickPrimaryDir = async () => {
+    if (!isTauriEnv) {
+      setWatchError('当前为网页版环境，仅桌面版 EXE 支持选择本地文件夹并自动检测');
+      return;
+    }
+    try {
+      const picked = await pickLocalDirectory({
+        title: '选择 AI 补全结果的主下载目录',
+        defaultPath: watchConfig.primaryDir || defaultDownloadDir || undefined,
+      });
+      if (!picked) return;
+      await persistWatchConfig({
+        ...watchConfig,
+        enabled: true,
+        primaryDir: picked,
+      });
+      setWatchHint(`已设为主目录：${getShortDirLabel(picked)}`);
+    } catch (err) {
+      setWatchError(`选择目录失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleResetPrimaryDir = () => {
+    void persistWatchConfig({ ...watchConfig, primaryDir: '' });
+  };
+
+  const handleAddFallbackDir = async () => {
+    if (!isTauriEnv) {
+      setWatchError('当前为网页版环境，仅桌面版 EXE 支持添加备选本地文件夹');
+      return;
+    }
+    if (watchConfig.fallbackDirs.length >= 8) {
+      setWatchError('最多可添加 8 个备选下载文件夹');
+      return;
+    }
+    try {
+      const picked = await pickLocalDirectory({
+        title: '添加备选下载文件夹',
+        defaultPath: defaultDownloadDir || watchConfig.primaryDir || undefined,
+      });
+      if (!picked) return;
+      const norm = picked.replace(/[\\/]+$/, '').toLowerCase();
+      const effectivePrimary = (watchConfig.primaryDir || defaultDownloadDir || '')
+        .replace(/[\\/]+$/, '')
+        .toLowerCase();
+      if (effectivePrimary && norm === effectivePrimary) {
+        setWatchHint('该文件夹已经是主检测目录');
+        return;
+      }
+      if (
+        watchConfig.fallbackDirs.some(
+          (d) => d.replace(/[\\/]+$/, '').toLowerCase() === norm
+        )
+      ) {
+        setWatchHint('该文件夹已在备选列表中');
+        return;
+      }
+      await persistWatchConfig({
+        ...watchConfig,
+        enabled: true,
+        fallbackDirs: [...watchConfig.fallbackDirs, picked],
+      });
+      setWatchHint(`已添加备选目录：${getShortDirLabel(picked)}`);
+    } catch (err) {
+      setWatchError(`添加备选目录失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleRemoveFallbackDir = (target: string) => {
+    void persistWatchConfig({
+      ...watchConfig,
+      fallbackDirs: watchConfig.fallbackDirs.filter((d) => d !== target),
+    });
+  };
+
+  const handleLoadDetectedMatch = (match: MatchedPatchDownload) => {
+    dismissedKeysRef.current.add(match.key);
+    setDetectedMatches((prev) => prev.filter((m) => m.key !== match.key));
+    setPasteText(match.content);
+    setLoadedFileName(match.fileName);
+    setAiGeneratedNotice(false);
+    setAiSearchCount(0);
+    setAiSearchWarning('');
+    setErrorMsg('');
+    try {
+      parseAiPatchJson(match.content);
+      setViewMode('preview');
+      setPreviewModalOpen(true);
+    } catch {
+      setViewMode('raw');
+      setPreviewModalOpen(false);
+    }
+  };
+
+  const handleDismissDetectedMatch = (match: MatchedPatchDownload) => {
+    dismissedKeysRef.current.add(match.key);
+    setDetectedMatches((prev) => prev.filter((m) => m.key !== match.key));
+  };
+
+  const buildTaggedTemplatePayload = () => {
+    const token = patchTokenRef.current || generatePatchToken();
+    patchTokenRef.current = token;
+    const payload = attachPatchToken(templateData, token);
+    try {
+      exportedJsonSetRef.current.add(JSON.stringify(payload, null, 2).trim());
+      exportedJsonSetRef.current.add(JSON.stringify(payload));
+    } catch {
+      // ignore stringify errors
+    }
+    return payload;
+  };
+
   const handleDownload = () => {
-    downloadAiPatchJson(fileName, templateData);
+    const payload = buildTaggedTemplatePayload();
+    downloadAiPatchJson(fileName, payload);
     setDownloaded(true);
     setDownloadedOnce(true);
     if (downloadTimerRef.current !== null) {
@@ -157,7 +419,8 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
   };
 
   const handleCopy = async () => {
-    const json = JSON.stringify(templateData, null, 2);
+    const payload = buildTaggedTemplatePayload();
+    const json = JSON.stringify(payload, null, 2);
     try {
       await navigator.clipboard.writeText(json);
       setCopied(true);
@@ -481,10 +744,188 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
               <div className="flex items-center gap-1.5 text-[11px] text-emerald-700 bg-emerald-50/80 border border-emerald-200/70 rounded-lg px-2.5 py-1.5">
                 <Check className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">
-                  已触发下载：<span className="font-mono-num">{fileName}</span>（请到系统下载目录查看）
+                  已触发下载：<span className="font-mono-num">{fileName}</span>
+                  {isTauriEnv && watchConfig.enabled
+                    ? '（切回窗口时将自动检测新补全文件）'
+                    : '（请到系统下载目录查看）'}
                 </span>
               </div>
             )}
+
+            {/* Watch folders compact bar */}
+            <div className="pt-2 border-t border-zinc-200/80 space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 text-[11px] text-zinc-600 min-w-0">
+                  <FolderOpen className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                  <span className="font-medium text-zinc-700 shrink-0">自动检测下载目录</span>
+                  {isTauriEnv ? (
+                    watchConfig.enabled ? (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-[10px] font-medium truncate max-w-[220px]">
+                        已开启 ·{' '}
+                        {effectiveWatchDirs.length > 0
+                          ? `${getShortDirLabel(effectiveWatchDirs[0])}${
+                              effectiveWatchDirs.length > 1
+                                ? ` +${effectiveWatchDirs.length - 1} 备选`
+                                : ''
+                            }`
+                          : '待选目录'}
+                      </span>
+                    ) : (
+                      <span className="px-1.5 py-0.5 rounded bg-zinc-200/70 text-zinc-600 text-[10px]">
+                        已关闭
+                      </span>
+                    )
+                  ) : (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200/80 text-[10px]">
+                      仅桌面版 EXE 自动生效
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isTauriEnv && (
+                    <button
+                      type="button"
+                      disabled={watchScanning}
+                      onClick={() => void runWatchScanRef.current('manual')}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white border border-zinc-200 text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 text-[11px] font-medium transition-colors"
+                      title="立即扫描主目录与备选目录中最近 30 分钟的匹配 JSON 文件"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${watchScanning ? 'animate-spin' : ''}`} />
+                      立即检测
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setWatchPanelOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white border border-zinc-200 text-indigo-700 hover:bg-indigo-50 text-[11px] font-medium transition-colors"
+                  >
+                    设置目录
+                    {watchPanelOpen ? (
+                      <ChevronUp className="w-3 h-3" />
+                    ) : (
+                      <ChevronDown className="w-3 h-3" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {watchPanelOpen && (
+                <div className="rounded-lg border border-zinc-200 bg-white p-3 space-y-2.5 text-[11px]">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-zinc-700 select-none">
+                      <input
+                        type="checkbox"
+                        checked={watchConfig.enabled}
+                        onChange={(e) => handleToggleWatchEnabled(e.target.checked)}
+                        className="rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span>切回窗口时自动检测新 JSON（零后台轮询）</span>
+                    </label>
+                    <span className="text-[10px] text-zinc-400">
+                      最多 1 个主目录 + 8 个备选
+                    </span>
+                  </div>
+
+                  {/* Primary directory */}
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-medium text-zinc-500">主检测目录</div>
+                    <div className="flex items-center gap-1.5">
+                      <div
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-zinc-50 border border-zinc-200 font-mono-num text-[11px] text-zinc-700 truncate"
+                        title={watchConfig.primaryDir || defaultDownloadDir || '系统默认 Downloads'}
+                      >
+                        {watchConfig.primaryDir ||
+                          (defaultDownloadDir
+                            ? `${defaultDownloadDir}（系统默认）`
+                            : '系统默认 Downloads 目录')}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handlePickPrimaryDir()}
+                        className="px-2.5 py-1.5 rounded-md bg-zinc-900 text-white hover:bg-zinc-800 font-medium shrink-0 transition-colors"
+                      >
+                        选择目录
+                      </button>
+                      {watchConfig.primaryDir && (
+                        <button
+                          type="button"
+                          onClick={handleResetPrimaryDir}
+                          className="px-2 py-1.5 rounded-md bg-white border border-zinc-200 text-zinc-600 hover:bg-zinc-100 shrink-0 transition-colors"
+                          title="恢复为系统默认 Downloads 目录"
+                        >
+                          恢复默认
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Fallback directories */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-medium text-zinc-500">
+                        备选下载文件夹（{watchConfig.fallbackDirs.length}/8）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleAddFallbackDir()}
+                        disabled={watchConfig.fallbackDirs.length >= 8}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200/80 hover:bg-indigo-100 disabled:opacity-40 font-medium transition-colors"
+                      >
+                        <FolderPlus className="w-3 h-3" />
+                        添加备选文件夹
+                      </button>
+                    </div>
+                    {watchConfig.fallbackDirs.length > 0 ? (
+                      <div className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
+                        {watchConfig.fallbackDirs.map((dir) => (
+                          <div
+                            key={dir}
+                            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-zinc-50 border border-zinc-200/80"
+                          >
+                            <FolderOpen className="w-3 h-3 text-zinc-400 shrink-0" />
+                            <span
+                              className="flex-1 min-w-0 font-mono-num text-[11px] text-zinc-700 truncate"
+                              title={dir}
+                            >
+                              {dir}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveFallbackDir(dir)}
+                              className="p-0.5 rounded text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
+                              title="移除此备选目录"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[10px] text-zinc-400">
+                        暂无备选目录；如果偶尔把 AI 文件存到桌面或其他盘，可在这里一并添加。
+                      </p>
+                    )}
+                  </div>
+
+                  {!isTauriEnv && (
+                    <div className="px-2.5 py-1.5 rounded-md bg-amber-50 border border-amber-200/80 text-amber-800 text-[10px]">
+                      当前处于网页环境，浏览器限制无法读取本地文件夹；重新打包桌面版 EXE 后即可自动检测主目录与所有备选目录。
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {watchHint && (
+                <div className="text-[11px] text-indigo-700 bg-indigo-50/70 border border-indigo-200/70 rounded-md px-2.5 py-1">
+                  {watchHint}
+                </div>
+              )}
+              {watchError && (
+                <div className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200/80 rounded-md px-2.5 py-1">
+                  {watchError}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Step 2: Import */}
@@ -576,6 +1017,60 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
                 </button>
               </div>
             </div>
+
+            {detectedMatches.length > 0 && (() => {
+              const best = detectedMatches[0];
+              return (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2.5 flex items-center justify-between gap-3 flex-wrap">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[11px] font-semibold text-emerald-900">
+                        检测到新补全文件
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-white border border-emerald-200 text-emerald-700 text-[10px] font-medium">
+                        {best.matchLevel === 'token' ? '回执码精确匹配' : '标题/ID 匹配'}
+                      </span>
+                      <span className="text-[10px] text-emerald-700/90 font-mono-num">
+                        来自 {best.dirLabel}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-emerald-800 truncate">
+                      <span className="font-mono-num font-medium" title={best.path}>
+                        {best.fileName}
+                      </span>
+                      <span className="mx-1.5 text-emerald-400">·</span>
+                      <span>
+                        {best.totalChanges > 0
+                          ? `可新增/更新 ${best.totalChanges} 项`
+                          : `另有 ${best.skippedCount} 项需开启覆盖`}
+                      </span>
+                      {detectedMatches.length > 1 && (
+                        <span className="ml-1.5 text-[10px] text-emerald-700/80">
+                          （共 {detectedMatches.length} 个匹配文件）
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleLoadDetectedMatch(best)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 text-[11px] font-medium transition-colors"
+                    >
+                      <Eye className="w-3 h-3" />
+                      载入并预览
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDismissDetectedMatch(best)}
+                      className="px-2 py-1 rounded-lg bg-white border border-emerald-200 text-emerald-800 hover:bg-emerald-100 text-[11px] font-medium transition-colors"
+                    >
+                      忽略
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="relative rounded-xl">
               {viewMode === 'preview' && parsedPreview.preview ? (
