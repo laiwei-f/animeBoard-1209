@@ -98,6 +98,33 @@ export async function fetchDefaultDownloadDir(): Promise<string> {
   }
 }
 
+export interface SaveAndCopyPatchFileResult {
+  path: string;
+  fileName: string;
+  copied: boolean;
+}
+
+export async function saveAndCopyAiPatchFile(params: {
+  fileName: string;
+  payload: unknown;
+  preferredDir?: string;
+}): Promise<SaveAndCopyPatchFileResult | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  let jsonText = '';
+  try {
+    jsonText = JSON.stringify(params.payload, null, 2);
+  } catch {
+    return null;
+  }
+  const res = (await invoke('cmd_save_and_copy_ai_patch_file', {
+    fileName: params.fileName,
+    jsonText,
+    preferredDir: params.preferredDir || null,
+  })) as SaveAndCopyPatchFileResult;
+  return res && res.path ? res : null;
+}
+
 export async function pickLocalDirectory(options: {
   title: string;
   defaultPath?: string;

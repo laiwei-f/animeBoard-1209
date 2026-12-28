@@ -1226,8 +1226,7 @@ struct AiPatchDownloadCandidate {
     content: String,
 }
 
-#[tauri::command]
-async fn cmd_get_default_download_dir() -> Result<String, String> {
+fn find_default_download_dir() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(up) = std::env::var_os("USERPROFILE") {
         candidates.push(PathBuf::from(up).join("Downloads"));
@@ -1241,12 +1240,144 @@ async fn cmd_get_default_download_dir() -> Result<String, String> {
         p.push("Downloads");
         candidates.push(p);
     }
-    for p in candidates {
-        if p.is_dir() {
-            return Ok(p.to_string_lossy().to_string());
-        }
+    candidates.into_iter().find(|p| p.is_dir())
+}
+
+#[tauri::command]
+async fn cmd_get_default_download_dir() -> Result<String, String> {
+    Ok(find_default_download_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveAndCopyPatchFileResult {
+    path: String,
+    file_name: String,
+    copied: bool,
+}
+
+fn sanitize_patch_file_name(raw: &str) -> String {
+    let base = raw
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\r' | '\n' | '\0'))
+        .collect::<String>();
+    let trimmed = base.trim().trim_matches('.').trim();
+    let mut name: String = if trimmed.is_empty() {
+        "ai_patch_template.json".to_string()
+    } else {
+        trimmed.chars().take(100).collect()
+    };
+    let stem = if name.to_ascii_lowercase().ends_with(".json") {
+        let len = name.len();
+        name[..len - 5].trim_end_matches([' ', '.']).to_string()
+    } else {
+        name.trim_end_matches([' ', '.']).to_string()
+    };
+    let mut safe_stem = if stem.is_empty() {
+        "ai_patch_template".to_string()
+    } else {
+        stem
+    };
+    let upper = safe_stem.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    ) {
+        safe_stem.insert(0, '_');
     }
-    Ok(String::new())
+    name = format!("{safe_stem}.json");
+    name
+}
+
+fn copy_file_to_os_clipboard(file_path: &Path) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let script = concat!(
+            "Add-Type -AssemblyName System.Windows.Forms; ",
+            "$p = [System.IO.Path]::GetFullPath($env:ATP_CLIP_PATH); ",
+            "$sc = New-Object System.Collections.Specialized.StringCollection; ",
+            "[void]$sc.Add($p); ",
+            "$ok = $false; ",
+            "for ($i = 0; $i -lt 3; $i++) { ",
+            "try { [System.Windows.Forms.Clipboard]::SetFileDropList($sc); $ok = $true; break } ",
+            "catch { Start-Sleep -Milliseconds 120 } ",
+            "}; ",
+            "if (-not $ok) { exit 1 }"
+        );
+        let status = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
+            .env("ATP_CLIP_PATH", file_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        return status.map(|s| s.success()).unwrap_or(false);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let script = "on run argv\nset the clipboard to (POSIX file (item 1 of argv))\nend run";
+        let status = Command::new("osascript")
+            .args(["-e", script, &file_path.to_string_lossy()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        return status.map(|s| s.success()).unwrap_or(false);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = file_path;
+        false
+    }
+}
+
+#[tauri::command]
+async fn cmd_save_and_copy_ai_patch_file(
+    app: tauri::AppHandle,
+    file_name: String,
+    json_text: String,
+    preferred_dir: Option<String>,
+) -> Result<SaveAndCopyPatchFileResult, String> {
+    const MAX_PATCH_BYTES: usize = 2 * 1024 * 1024;
+    if json_text.trim().is_empty() || json_text.len() > MAX_PATCH_BYTES {
+        return Err("补全模板内容为空或超过 2MB 限制".to_string());
+    }
+
+    let safe_name = sanitize_patch_file_name(&file_name);
+    let target_dir = preferred_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .or_else(find_default_download_dir)
+        .or_else(|| resolve_storage_dir(&app).ok())
+        .ok_or_else(|| "未找到可写入的下载目录".to_string())?;
+
+    let full_path = target_dir.join(&safe_name);
+    if full_path.parent() != Some(target_dir.as_path()) {
+        return Err("非法的模板文件名".to_string());
+    }
+
+    fs::write(&full_path, json_text.as_bytes())
+        .map_err(|e| format!("保存模板文件失败: {e}"))?;
+
+    let clip_path = full_path.clone();
+    let copied = tauri::async_runtime::spawn_blocking(move || copy_file_to_os_clipboard(&clip_path))
+        .await
+        .unwrap_or(false);
+
+    Ok(SaveAndCopyPatchFileResult {
+        path: full_path.to_string_lossy().to_string(),
+        file_name: safe_name,
+        copied,
+    })
 }
 
 #[tauri::command]
@@ -1504,15 +1635,35 @@ mod ai_patch_bridge {
 
         let mut content_length: usize = 0;
         let mut header_token = String::new();
+        let mut header_count: usize = 0;
+        const MAX_HEADERS: usize = 64;
+        const MAX_HEADER_LINE_BYTES: usize = 16 * 1024;
         loop {
+            if header_count >= MAX_HEADERS {
+                write_json_response(
+                    &mut stream,
+                    "431 Request Header Fields Too Large",
+                    "{\"ok\":false,\"error\":\"Too many headers\"}",
+                );
+                return;
+            }
             let mut line = String::new();
             match reader.read_line(&mut line) {
                 Ok(0) | Err(_) => break,
-                Ok(_) => {
+                Ok(n) => {
+                    if n > MAX_HEADER_LINE_BYTES {
+                        write_json_response(
+                            &mut stream,
+                            "431 Request Header Fields Too Large",
+                            "{\"ok\":false,\"error\":\"Header line too large\"}",
+                        );
+                        return;
+                    }
                     let trimmed = line.trim();
                     if trimmed.is_empty() {
                         break;
                     }
+                    header_count += 1;
                     if let Some((k, v)) = trimmed.split_once(':') {
                         let kl = k.trim();
                         if kl.eq_ignore_ascii_case("content-length") {
@@ -1535,13 +1686,7 @@ mod ai_patch_bridge {
             return;
         }
 
-        let query_token = get_query_param(query, "token");
-        let provided_token = if !header_token.is_empty() {
-            header_token
-        } else {
-            query_token
-        };
-        if !ct_eq(&provided_token, &state.token) {
+        if !ct_eq(&header_token, &state.token) {
             write_json_response(
                 &mut stream,
                 "403 Forbidden",
@@ -8862,6 +9007,7 @@ pub fn run() {
             cmd_get_ai_config,
             cmd_save_ai_config,
             cmd_get_default_download_dir,
+            cmd_save_and_copy_ai_patch_file,
             cmd_scan_ai_patch_downloads,
             cmd_queue_ai_patch_web_job,
             cmd_take_pending_ai_patch_results,

@@ -172,7 +172,7 @@ export function generateAiPatchUserscript(extraWebAiUrl?: string): string {
   return `// ==UserScript==
 // @name         追番看板 AI 补全桥接助手
 // @namespace    https://local.anime-tracker-pro/ai-bridge
-// @version      1.0.1
+// @version      1.0.2
 // @description  自动把「追番养肥看板」导出的 JSON 模板挂载到网页端 AI 对话框，并在 AI 回复 JSON 后提供一键回传按钮
 ${matchLines}
 // @connect      127.0.0.1
@@ -184,10 +184,11 @@ ${matchLines}
   'use strict';
 
   const SESSION_KEY = 'atp_ai_bridge_session_v1';
+  const LAST_SENT_KEY = 'atp_ai_bridge_last_sent_v1';
   const TOAST_ID = 'atp-ai-bridge-toast';
   let activeSession = loadSession();
   let handlingJobId = '';
-  let lastSentCanonical = '';
+  let lastSentCanonical = loadLastSent();
 
   function loadSession() {
     try {
@@ -206,20 +207,64 @@ ${matchLines}
     } catch (_) {}
   }
 
+  function loadLastSent() {
+    try {
+      return sessionStorage.getItem(LAST_SENT_KEY) || '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function saveLastSent(canonical) {
+    lastSentCanonical = canonical || '';
+    try {
+      if (lastSentCanonical && lastSentCanonical.length <= 200000) {
+        sessionStorage.setItem(LAST_SENT_KEY, lastSentCanonical);
+      } else {
+        sessionStorage.removeItem(LAST_SENT_KEY);
+      }
+    } catch (_) {}
+  }
+
   function readBridgeHash() {
     const rawHash = location.hash.replace(/^#/, '');
     if (!rawHash || !rawHash.includes('atp_port=')) return null;
-    const params = new URLSearchParams(rawHash);
-    const port = Number(params.get('atp_port') || 0);
-    const tok = (params.get('atp_tok') || '').trim();
-    const job = (params.get('atp_job') || '').trim();
+    const parts = rawHash.split('&');
+    const kept = [];
+    let port = 0;
+    let tok = '';
+    let job = '';
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (!part) continue;
+      const eq = part.indexOf('=');
+      if (eq === -1) {
+        kept.push(part);
+        continue;
+      }
+      const k = part.slice(0, eq);
+      const v = part.slice(eq + 1);
+      const safeDecode = (s) => {
+        try {
+          return decodeURIComponent(s || '');
+        } catch (_) {
+          return s || '';
+        }
+      };
+      if (k === 'atp_port') {
+        port = Number(safeDecode(v) || 0);
+      } else if (k === 'atp_tok') {
+        tok = safeDecode(v).trim();
+      } else if (k === 'atp_job') {
+        job = safeDecode(v).trim();
+      } else {
+        kept.push(part);
+      }
+    }
     if (!port || !tok || !job) return null;
 
-    // Strip bridge params from visible URL / history immediately
-    params.delete('atp_port');
-    params.delete('atp_tok');
-    params.delete('atp_job');
-    const rest = params.toString();
+    // Strip only bridge params from visible URL / history while keeping hash routes intact
+    const rest = kept.join('&');
     const cleanUrl = location.pathname + location.search + (rest ? '#' + rest : '');
     try {
       history.replaceState(null, '', cleanUrl);
@@ -399,7 +444,7 @@ ${matchLines}
     }
   }
 
-  function tryAttachViaComposerDropOrPaste(fileName, jsonText) {
+  function tryAttachViaDrop(fileName, jsonText) {
     const composer = findComposerInput();
     if (!composer) return false;
     const target = composer.closest('form') || composer.parentElement || composer;
@@ -407,14 +452,20 @@ ${matchLines}
       const file = buildTemplateFile(fileName, jsonText);
       const dt = new DataTransfer();
       dt.items.add(file);
-      const dropEv = new DragEvent('drop', {
-        bubbles: true,
-        cancelable: true,
-        dataTransfer: dt,
-      });
       target.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
       target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
-      target.dispatchEvent(dropEv);
+      target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function tryAttachViaPaste(fileName, jsonText) {
+    const composer = findComposerInput();
+    if (!composer) return false;
+    try {
+      const file = buildTemplateFile(fileName, jsonText);
       composer.focus();
       const pasteDt = new DataTransfer();
       pasteDt.items.add(file);
@@ -428,6 +479,29 @@ ${matchLines}
     } catch (_) {
       return false;
     }
+  }
+
+  function tryAttachDropThenPaste(fileName, jsonText, onDone) {
+    if (tryAttachViaDrop(fileName, jsonText)) {
+      setTimeout(() => {
+        if (hasAttachmentChipVisible(fileName)) {
+          onDone(true);
+          return;
+        }
+        tryAttachViaPaste(fileName, jsonText);
+        setTimeout(() => {
+          onDone(hasAttachmentChipVisible(fileName));
+        }, 1000);
+      }, 900);
+      return;
+    }
+    if (tryAttachViaPaste(fileName, jsonText)) {
+      setTimeout(() => {
+        onDone(hasAttachmentChipVisible(fileName));
+      }, 1000);
+      return;
+    }
+    onDone(false);
   }
 
   function hasAttachmentChipVisible(fileName) {
@@ -496,9 +570,9 @@ ${matchLines}
         const jsonText = data.jsonText || '';
         if (!jsonText) return;
         try {
-          lastSentCanonical = JSON.stringify(JSON.parse(jsonText));
+          saveLastSent(JSON.stringify(JSON.parse(jsonText)));
         } catch (_) {
-          lastSentCanonical = jsonText.trim();
+          saveLastSent(jsonText.trim());
         }
 
         let attempts = 0;
@@ -509,16 +583,23 @@ ${matchLines}
             {
               label: '重试挂载',
               onClick: () => {
-                if (!tryAttachViaInput(fileName, jsonText)) {
-                  tryAttachViaComposerDropOrPaste(fileName, jsonText);
+                if (tryAttachViaInput(fileName, jsonText)) {
+                  setTimeout(() => {
+                    if (hasAttachmentChipVisible(fileName)) {
+                      showToast('已挂载 ' + fileName + '，核对后点击发送。', [], 5000);
+                    } else {
+                      tryAttachDropThenPaste(fileName, jsonText, (ok) => {
+                        if (ok) showToast('已挂载 ' + fileName + '，核对后点击发送。', [], 5000);
+                        else showManualFallback();
+                      });
+                    }
+                  }, 1400);
+                  return;
                 }
-                setTimeout(() => {
-                  if (hasAttachmentChipVisible(fileName)) {
-                    showToast('已挂载 ' + fileName + '，核对后点击发送。', [], 5000);
-                  } else {
-                    showManualFallback();
-                  }
-                }, 1000);
+                tryAttachDropThenPaste(fileName, jsonText, (ok) => {
+                  if (ok) showToast('已挂载 ' + fileName + '，核对后点击发送。', [], 5000);
+                  else showManualFallback();
+                });
               },
             },
             {
@@ -554,30 +635,28 @@ ${matchLines}
               if (hasAttachmentChipVisible(fileName)) {
                 showToast('已挂载 ' + fileName + '，核对后点击发送。', [], 6000);
               } else {
-                // Input existed but site ignored it -> try drop/paste fallback
-                tryAttachViaComposerDropOrPaste(fileName, jsonText);
-                setTimeout(() => {
-                  if (hasAttachmentChipVisible(fileName)) {
+                // Input existed but site ignored it -> try drop, then paste only if still missing
+                tryAttachDropThenPaste(fileName, jsonText, (ok) => {
+                  if (ok) {
                     showToast('已挂载 ' + fileName + '，核对后点击发送。', [], 6000);
                   } else {
                     showManualFallback();
                   }
-                }, 1000);
+                });
               }
-            }, 1100);
+            }, 1500);
             return;
           }
           if (attempts === 4) {
             // Try drop/paste halfway through in case the page hides <input type="file"> until menu open
-            tryAttachViaComposerDropOrPaste(fileName, jsonText);
-            setTimeout(() => {
-              if (hasAttachmentChipVisible(fileName)) {
+            tryAttachDropThenPaste(fileName, jsonText, (ok) => {
+              if (ok) {
                 fillPromptOnce();
                 showToast('已挂载 ' + fileName + '，核对后点击发送。', [], 6000);
               } else {
                 tryOnce();
               }
-            }, 900);
+            });
             return;
           }
           if (attempts < maxAttempts) {
@@ -665,6 +744,7 @@ ${matchLines}
     const blocks = document.querySelectorAll('pre');
     blocks.forEach((pre) => {
       if (pre.dataset.atpBridgeScanned === '1') return;
+      if (pre.closest('[contenteditable="true"], textarea')) return;
       const codeEl = pre.querySelector('code') || pre;
       const validJson = extractPatchJson(codeEl.textContent || '');
       if (!validJson) return;

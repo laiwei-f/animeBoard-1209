@@ -48,6 +48,7 @@ import {
   type MatchedPatchDownload,
   pickLocalDirectory,
   resolveEffectiveWatchDirs,
+  saveAndCopyAiPatchFile,
   scanMatchingPatchDownloads,
 } from '../utils/aiPatchWatch';
 import {
@@ -91,6 +92,11 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
   const [copied, setCopied] = useState(false);
   const [downloaded, setDownloaded] = useState(false);
   const [downloadedOnce, setDownloadedOnce] = useState(false);
+  const [downloadedFileCopied, setDownloadedFileCopied] = useState(false);
+  const [downloadedSavedDirect, setDownloadedSavedDirect] = useState(false);
+  const [downloadedSavedName, setDownloadedSavedName] = useState('');
+  const [downloadedSavedPath, setDownloadedSavedPath] = useState('');
+  const [savingTemplate, setSavingTemplate] = useState(false);
   const [loadedFileName, setLoadedFileName] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -140,6 +146,11 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
       setCopied(false);
       setDownloaded(false);
       setDownloadedOnce(false);
+      setDownloadedFileCopied(false);
+      setDownloadedSavedDirect(false);
+      setDownloadedSavedName('');
+      setDownloadedSavedPath('');
+      setSavingTemplate(false);
       setLoadedFileName('');
       setIsDragging(false);
       setAiLoading(false);
@@ -539,20 +550,54 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
     setWatchHint('已导出油猴脚本 anime_tracker_ai_bridge.user.js，请在浏览器 Tampermonkey 中安装');
   };
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
+    if (savingTemplate) return;
     const payload = buildTaggedTemplatePayload();
-    downloadAiPatchJson(fileName, payload);
-    setDownloaded(true);
-    setDownloadedOnce(true);
-    if (downloadTimerRef.current !== null) {
-      window.clearTimeout(downloadTimerRef.current);
-    }
-    downloadTimerRef.current = window.setTimeout(() => {
-      setDownloaded(false);
-      downloadTimerRef.current = null;
-    }, 2400);
-    if (isTauriEnv && watchConfig.autoOpenWebAiOnDownload && watchConfig.webAiUrl) {
-      void handleSendToWebAi(payload, watchConfig.webAiUrl);
+    let fileCopied = false;
+    let savedDirect = false;
+    let savedName = fileName;
+    let savedPath = '';
+    setSavingTemplate(true);
+    try {
+      if (isTauriEnv) {
+        try {
+          const res = await saveAndCopyAiPatchFile({
+            fileName,
+            payload,
+            preferredDir: watchConfig.primaryDir || defaultDownloadDir || undefined,
+          });
+          if (res) {
+            savedDirect = true;
+            fileCopied = res.copied;
+            savedName = res.fileName || fileName;
+            savedPath = res.path || '';
+          } else {
+            downloadAiPatchJson(fileName, payload);
+          }
+        } catch {
+          downloadAiPatchJson(fileName, payload);
+        }
+      } else {
+        downloadAiPatchJson(fileName, payload);
+      }
+      setDownloaded(true);
+      setDownloadedOnce(true);
+      setDownloadedFileCopied(fileCopied);
+      setDownloadedSavedDirect(savedDirect);
+      setDownloadedSavedName(savedName);
+      setDownloadedSavedPath(savedPath);
+      if (downloadTimerRef.current !== null) {
+        window.clearTimeout(downloadTimerRef.current);
+      }
+      downloadTimerRef.current = window.setTimeout(() => {
+        setDownloaded(false);
+        downloadTimerRef.current = null;
+      }, 2400);
+      if (isTauriEnv && watchConfig.autoOpenWebAiOnDownload && watchConfig.webAiUrl) {
+        void handleSendToWebAi(payload, watchConfig.webAiUrl);
+      }
+    } finally {
+      setSavingTemplate(false);
     }
   };
 
@@ -841,17 +886,23 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={handleDownload}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-colors ${
+                disabled={savingTemplate}
+                onClick={() => void handleDownload()}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-colors disabled:opacity-60 ${
                   downloaded
                     ? 'bg-emerald-600 text-white hover:bg-emerald-700'
                     : 'bg-zinc-900 text-white hover:bg-zinc-800'
                 }`}
               >
-                {downloaded ? (
+                {savingTemplate ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    正在保存模板...
+                  </>
+                ) : downloaded ? (
                   <>
                     <Check className="w-3.5 h-3.5" />
-                    已下载模板
+                    {downloadedFileCopied ? '已保存并复制' : '已保存模板'}
                   </>
                 ) : (
                   <>
@@ -897,13 +948,25 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
               </button>
             </div>
             {downloadedOnce && (
-              <div className="flex items-center gap-1.5 text-[11px] text-emerald-700 bg-emerald-50/80 border border-emerald-200/70 rounded-lg px-2.5 py-1.5">
+              <div
+                className="flex items-center gap-1.5 text-[11px] text-emerald-700 bg-emerald-50/80 border border-emerald-200/70 rounded-lg px-2.5 py-1.5"
+                title={downloadedSavedPath || undefined}
+              >
                 <Check className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">
-                  已触发下载：<span className="font-mono-num">{fileName}</span>
-                  {isTauriEnv && watchConfig.enabled
-                    ? '（切回窗口时将自动检测新补全文件）'
-                    : '（请到系统下载目录查看）'}
+                  {downloadedFileCopied
+                    ? '已保存并复制文件：'
+                    : downloadedSavedDirect
+                      ? '已保存到目录：'
+                      : '已触发下载：'}
+                  <span className="font-mono-num">{downloadedSavedName || fileName}</span>
+                  {downloadedFileCopied
+                    ? '（可直接 Ctrl+V 粘贴上传文件）'
+                    : downloadedSavedDirect
+                      ? '（自动复制剪贴板失败，可到下载目录取用）'
+                      : isTauriEnv && watchConfig.enabled
+                        ? '（切回窗口时将自动检测新补全文件）'
+                        : '（请到系统下载目录查看）'}
                 </span>
               </div>
             )}
