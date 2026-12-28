@@ -273,7 +273,7 @@ export function buildSourceAiPatch(src: SeriesSource): SourceAiPatch {
   return {
     _block: 'series_source_patch',
     _guide:
-      '请根据作品信息补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、_patchToken（若有）、sourceId、kind、volNo；2) note 填写作品简介/备注，startVol 为正卷起始卷号（默认1）；3) date 填写发售日期（支持 YYYY-MM-DD、YYYY-MM 或 YYYY）；4) intro 填写该卷简洁中文简介；5) links 为 [{"label":"名称","url":"网址"}]；6) 如不确定请留空字符串 ""，不要编造。',
+      '请根据作品信息联网查询并补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、_patchToken（若有）、sourceId、kind、volNo；2) note 填写作品简介/备注，startVol 为正卷起始卷号（默认1）；3) volumes 数组中每一卷都必须逐卷完整填写 name、date 和 intro，严禁只填发售日或只填前几卷就留空/省略后续卷（卷数较多时请将每卷 intro 精简为 1~2 句以确保全部填完）；4) name 填写该卷官方中文卷名/副标题（若轻小说等原作本身无独立副标题，请填写该卷核心篇章名或主标题，如不确定再留空 ""）；5) date 填写发售日期（支持 YYYY-MM-DD、YYYY-MM 或 YYYY）；6) intro 填写该卷简洁中文剧情简介；7) links 为 [{"label":"名称","url":"网址"}]；8) 如完全查不到请留空字符串 ""，不要编造。',
     sourceId: src.id,
     seriesName: src.seriesName || '',
     title: src.title || '',
