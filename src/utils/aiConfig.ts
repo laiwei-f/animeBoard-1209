@@ -21,6 +21,8 @@ export interface AiPatchWatchConfig {
   enabled: boolean;
   primaryDir: string;
   fallbackDirs: string[];
+  webAiUrl?: string;
+  autoOpenWebAiOnDownload?: boolean;
 }
 
 export interface AiConfigStore {
@@ -197,7 +199,21 @@ export function sanitizeAiPatchWatchConfig(raw: unknown): AiPatchWatchConfig {
       fallbackDirs.push(d);
     }
   }
-  return { enabled, primaryDir, fallbackDirs };
+  let webAiUrl = '';
+  if (typeof obj.webAiUrl === 'string' && obj.webAiUrl.trim()) {
+    const trimmedUrl = obj.webAiUrl.trim().slice(0, 500);
+    try {
+      const parsed = new URL(trimmedUrl);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        webAiUrl = parsed.toString();
+      }
+    } catch {
+      webAiUrl = '';
+    }
+  }
+  const autoOpenWebAiOnDownload =
+    typeof obj.autoOpenWebAiOnDownload === 'boolean' ? obj.autoOpenWebAiOnDownload : false;
+  return { enabled, primaryDir, fallbackDirs, webAiUrl, autoOpenWebAiOnDownload };
 }
 
 function normalizeAiConfigStore(raw: unknown): AiConfigStore {

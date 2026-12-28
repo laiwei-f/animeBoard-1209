@@ -30,6 +30,8 @@ export const DEFAULT_AI_PATCH_WATCH_CONFIG: AiPatchWatchConfig = {
   enabled: true,
   primaryDir: '',
   fallbackDirs: [],
+  webAiUrl: '',
+  autoOpenWebAiOnDownload: false,
 };
 
 export function generatePatchToken(): string {

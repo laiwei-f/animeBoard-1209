@@ -6,9 +6,11 @@ import {
   Code2,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   FolderOpen,
   FolderPlus,
+  Globe,
   Loader2,
   Maximize2,
   RefreshCw,
@@ -39,6 +41,7 @@ import {
 import {
   attachPatchToken,
   DEFAULT_AI_PATCH_WATCH_CONFIG,
+  evaluatePatchDownloadCandidate,
   fetchDefaultDownloadDir,
   generatePatchToken,
   getShortDirLabel,
@@ -47,6 +50,15 @@ import {
   resolveEffectiveWatchDirs,
   scanMatchingPatchDownloads,
 } from '../utils/aiPatchWatch';
+import {
+  type AiPatchWebBridgeResult,
+  downloadUserscriptFile,
+  listenWebAiBridgeResults,
+  normalizeWebAiUrl,
+  queueAndOpenWebAiTemplate,
+  takePendingWebAiResults,
+  WEB_AI_QUICK_PRESETS,
+} from '../utils/aiWebBridge';
 import { getTauriInvoke } from '../utils/links';
 import { AiPatchPreviewModal } from './AiPatchPreviewModal';
 import { AiPatchPreviewView } from './AiPatchPreviewView';
@@ -93,6 +105,8 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [watchConfig, setWatchConfig] = useState<AiPatchWatchConfig>(DEFAULT_AI_PATCH_WATCH_CONFIG);
   const [watchConfigLoaded, setWatchConfigLoaded] = useState(false);
+  const [webAiUrlDraft, setWebAiUrlDraft] = useState('');
+  const [sendingWebAi, setSendingWebAi] = useState(false);
   const [defaultDownloadDir, setDefaultDownloadDir] = useState('');
   const [watchPanelOpen, setWatchPanelOpen] = useState(false);
   const [watchScanning, setWatchScanning] = useState(false);
@@ -145,11 +159,11 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
         if (cancelled) return;
         setAiStore(store);
         setAiCfg(getActiveAiProfile(store));
-        setWatchConfig(
-          store.patchWatch
-            ? sanitizeAiPatchWatchConfig(store.patchWatch)
-            : DEFAULT_AI_PATCH_WATCH_CONFIG
-        );
+        const nextWatch = store.patchWatch
+          ? sanitizeAiPatchWatchConfig(store.patchWatch)
+          : DEFAULT_AI_PATCH_WATCH_CONFIG;
+        setWatchConfig(nextWatch);
+        setWebAiUrlDraft(nextWatch.webAiUrl || '');
         setWatchConfigLoaded(true);
       });
       if (isTauriEnv) {
@@ -250,15 +264,75 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
     }
   };
 
+  const ingestBridgeResultsRef = useRef<(items: AiPatchWebBridgeResult[]) => void>(() => {});
+  ingestBridgeResultsRef.current = (items: AiPatchWebBridgeResult[]) => {
+    if (!open || !Array.isArray(items) || items.length === 0) return;
+    const incomingMatches: MatchedPatchDownload[] = [];
+    items.forEach((item) => {
+      const candidate = {
+        path: `web-bridge://${item.jobId || item.receivedMs}`,
+        fileName: `${targetTitle || '网页AI补全'}_回传.json`,
+        dir: '网页 AI 油猴',
+        modifiedMs: item.receivedMs || Date.now(),
+        size: item.content.length,
+        content: item.content,
+      };
+      const hit = evaluatePatchDownloadCandidate(candidate, {
+        templateData,
+        targetTitle,
+        patchToken: patchTokenRef.current,
+        overwrite,
+        exportedJsonSet: exportedJsonSetRef.current,
+        dismissedKeys: dismissedKeysRef.current,
+      });
+      if (hit) {
+        incomingMatches.push({
+          ...hit,
+          dirLabel: '网页 AI 油猴',
+        });
+      }
+    });
+    if (incomingMatches.length > 0) {
+      setDetectedMatches((prev) => {
+        const seen = new Set(prev.map((m) => m.key));
+        const merged = [...incomingMatches.filter((m) => !seen.has(m.key)), ...prev];
+        merged.sort((a, b) => {
+          if (a.matchLevel !== b.matchLevel) return a.matchLevel === 'token' ? -1 : 1;
+          return b.modifiedMs - a.modifiedMs;
+        });
+        return merged;
+      });
+      setWatchHint('已收到来自网页 AI 油猴脚本的补全结果，请点击「载入并预览」核对');
+    }
+  };
+
   useEffect(() => {
-    if (!open || !isTauriEnv || !watchConfigLoaded || !watchConfig.enabled) return;
+    if (!open || !isTauriEnv) return;
+    void takePendingWebAiResults().then((pending) => {
+      if (pending.length > 0) ingestBridgeResultsRef.current(pending);
+    });
+    const unlisten = listenWebAiBridgeResults((item) => {
+      ingestBridgeResultsRef.current([item]);
+    });
+    return () => {
+      unlisten();
+    };
+  }, [open, isTauriEnv]);
+
+  useEffect(() => {
+    if (!open || !isTauriEnv) return;
     let timerId: number | null = null;
     const scheduleScan = () => {
       if (document.visibilityState === 'hidden') return;
       if (timerId !== null) window.clearTimeout(timerId);
       timerId = window.setTimeout(() => {
         timerId = null;
-        void runWatchScanRef.current('auto');
+        void takePendingWebAiResults().then((pending) => {
+          if (pending.length > 0) ingestBridgeResultsRef.current(pending);
+        });
+        if (watchConfigLoaded && watchConfig.enabled) {
+          void runWatchScanRef.current('auto');
+        }
       }, 260);
     };
     window.addEventListener('focus', scheduleScan);
@@ -404,6 +478,67 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
     return payload;
   };
 
+  const handleSaveWebAiUrl = async (rawOverride?: string) => {
+    const raw = rawOverride !== undefined ? rawOverride : webAiUrlDraft;
+    const trimmed = raw.trim();
+    if (trimmed && !normalizeWebAiUrl(trimmed)) {
+      setWatchError('网页 AI 对话网址需以 https:// 或 http:// 开头');
+      return;
+    }
+    const cleanUrl = trimmed ? normalizeWebAiUrl(trimmed) : '';
+    const hadUrl = Boolean(watchConfig.webAiUrl);
+    setWebAiUrlDraft(cleanUrl);
+    await persistWatchConfig({
+      ...watchConfig,
+      webAiUrl: cleanUrl,
+      autoOpenWebAiOnDownload: cleanUrl
+        ? hadUrl
+          ? Boolean(watchConfig.autoOpenWebAiOnDownload)
+          : true
+        : false,
+    });
+    setWatchHint(cleanUrl ? '已保存网页 AI 对话网址' : '已清除网页 AI 对话网址');
+  };
+
+  const handleToggleAutoOpenWebAi = (checked: boolean) => {
+    void persistWatchConfig({
+      ...watchConfig,
+      autoOpenWebAiOnDownload: checked,
+    });
+  };
+
+  const handleSendToWebAi = async (payloadOverride?: unknown, urlOverride?: string) => {
+    const targetUrl = normalizeWebAiUrl(urlOverride || watchConfig.webAiUrl || webAiUrlDraft);
+    if (!targetUrl) {
+      setWatchPanelOpen(true);
+      setWatchError('请先在下方填写网页 AI 对话网址，并安装一次油猴桥接脚本');
+      return;
+    }
+    const payload = payloadOverride || buildTaggedTemplatePayload();
+    setSendingWebAi(true);
+    setWatchError('');
+    try {
+      const res = await queueAndOpenWebAiTemplate({
+        webAiUrl: targetUrl,
+        fileName,
+        targetTitle,
+        payload,
+      });
+      if (!res.ok) {
+        setWatchError(res.error || '发送到网页 AI 失败');
+      } else {
+        setWatchHint('已打开网页 AI，油猴脚本将自动挂载模板（请确认后再点发送）');
+      }
+    } finally {
+      setSendingWebAi(false);
+    }
+  };
+
+  const handleExportUserscript = () => {
+    downloadUserscriptFile(webAiUrlDraft || watchConfig.webAiUrl || '');
+    setWatchHint('已导出油猴脚本 anime_tracker_ai_bridge.user.js，请在浏览器 Tampermonkey 中安装');
+  };
+
   const handleDownload = () => {
     const payload = buildTaggedTemplatePayload();
     downloadAiPatchJson(fileName, payload);
@@ -416,6 +551,9 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
       setDownloaded(false);
       downloadTimerRef.current = null;
     }, 2400);
+    if (isTauriEnv && watchConfig.autoOpenWebAiOnDownload && watchConfig.webAiUrl) {
+      void handleSendToWebAi(payload, watchConfig.webAiUrl);
+    }
   };
 
   const handleCopy = async () => {
@@ -718,10 +856,28 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
                 ) : (
                   <>
                     <Download className="w-3.5 h-3.5" />
-                    下载 JSON 模板
+                    {isTauriEnv && watchConfig.autoOpenWebAiOnDownload && watchConfig.webAiUrl
+                      ? '下载并发送网页 AI'
+                      : '下载 JSON 模板'}
                   </>
                 )}
               </button>
+              {isTauriEnv && watchConfig.webAiUrl && (
+                <button
+                  type="button"
+                  disabled={sendingWebAi}
+                  onClick={() => void handleSendToWebAi()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 hover:bg-emerald-100 disabled:opacity-60 font-medium transition-colors"
+                  title="通过本机桥接把模板交给浏览器油猴脚本并自动挂载到网页 AI 对话"
+                >
+                  {sendingWebAi ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  )}
+                  发送到网页 AI
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void handleCopy()}
@@ -799,7 +955,7 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
                     onClick={() => setWatchPanelOpen((v) => !v)}
                     className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white border border-zinc-200 text-indigo-700 hover:bg-indigo-50 text-[11px] font-medium transition-colors"
                   >
-                    设置目录
+                    目录与网页
                     {watchPanelOpen ? (
                       <ChevronUp className="w-3 h-3" />
                     ) : (
@@ -907,9 +1063,76 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
                     )}
                   </div>
 
+                  {/* Web AI chat URL + Tampermonkey bridge */}
+                  <div className="pt-2 border-t border-zinc-200/80 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-zinc-600">
+                        <Globe className="w-3 h-3 text-emerald-600" />
+                        网页 AI 对话桥接（配合油猴脚本）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleExportUserscript}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/80 hover:bg-emerald-100 font-medium transition-colors"
+                        title="导出油猴脚本文件，在浏览器 Tampermonkey 中安装一次即可自动挂载附件并一键回传 JSON"
+                      >
+                        <Download className="w-3 h-3" />
+                        导出油猴脚本
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="url"
+                        value={webAiUrlDraft}
+                        onChange={(e) => setWebAiUrlDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleSaveWebAiUrl();
+                          }
+                        }}
+                        placeholder="粘贴网页 AI 对话网址，如 https://gemini.google.com/app"
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-zinc-50 border border-zinc-200 font-mono-num text-[11px] text-zinc-700 focus:outline-none focus:border-indigo-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveWebAiUrl()}
+                        className="px-2.5 py-1.5 rounded-md bg-zinc-900 text-white hover:bg-zinc-800 font-medium shrink-0 transition-colors"
+                      >
+                        保存网址
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[10px] text-zinc-400">快捷填入：</span>
+                      {WEB_AI_QUICK_PRESETS.map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => void handleSaveWebAiUrl(preset.url)}
+                          className="px-1.5 py-0.5 rounded bg-zinc-100 hover:bg-indigo-50 text-zinc-600 hover:text-indigo-700 border border-zinc-200/80 text-[10px] transition-colors"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-zinc-700 select-none">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(watchConfig.autoOpenWebAiOnDownload)}
+                        disabled={!watchConfig.webAiUrl}
+                        onChange={(e) => handleToggleAutoOpenWebAi(e.target.checked)}
+                        className="rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-40"
+                      />
+                      <span>点击「下载 JSON 模板」时同时打开该网页并自动挂载模板</span>
+                    </label>
+                    <p className="text-[10px] text-zinc-400 leading-relaxed">
+                      首次使用请先导出油猴脚本并拖入浏览器 Tampermonkey 安装；打开对话后脚本会自动尝试挂载 .json 附件（不支持上传的站点可点浮动按钮填入文本），AI 回复 JSON 后点「回传到追番看板」即可进入预览。
+                    </p>
+                  </div>
+
                   {!isTauriEnv && (
                     <div className="px-2.5 py-1.5 rounded-md bg-amber-50 border border-amber-200/80 text-amber-800 text-[10px]">
-                      当前处于网页环境，浏览器限制无法读取本地文件夹；重新打包桌面版 EXE 后即可自动检测主目录与所有备选目录。
+                      当前处于网页环境，浏览器限制无法读取本地文件夹或启动本地桥接；重新打包桌面版 EXE 后即可完整使用。
                     </div>
                   )}
                 </div>
@@ -1025,7 +1248,7 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="text-[11px] font-semibold text-emerald-900">
-                        检测到新补全文件
+                        {best.dirLabel === '网页 AI 油猴' ? '收到网页 AI 补全结果' : '检测到新补全文件'}
                       </span>
                       <span className="px-1.5 py-0.5 rounded bg-white border border-emerald-200 text-emerald-700 text-[10px] font-medium">
                         {best.matchLevel === 'token' ? '回执码精确匹配' : '标题/ID 匹配'}

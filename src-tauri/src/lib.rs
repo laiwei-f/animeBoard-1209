@@ -1349,6 +1349,418 @@ async fn cmd_scan_ai_patch_downloads(
     Ok(results)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPatchWebBridgeJobInfo {
+    pub port: u16,
+    pub token: String,
+    pub job_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPatchWebBridgeResult {
+    pub job_id: String,
+    pub content: String,
+    pub source_url: String,
+    pub received_ms: u64,
+}
+
+mod ai_patch_bridge {
+    use super::{percent_decode_utf8, AiPatchWebBridgeJobInfo, AiPatchWebBridgeResult};
+    use serde::{Deserialize, Serialize};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use tauri::Emitter;
+
+    const PREFERRED_PORTS: [u16; 6] = [28481, 28482, 28483, 28484, 28485, 28486];
+    const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+    const MAX_JOBS: usize = 10;
+    const MAX_RESULTS: usize = 16;
+    const JOB_TTL_MS: u64 = 15 * 60 * 1000;
+
+    #[derive(Clone, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct QueuedJob {
+        id: String,
+        file_name: String,
+        target_title: String,
+        prompt: String,
+        json_text: String,
+        created_ms: u64,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct IncomingResult {
+        #[serde(default, alias = "job_id")]
+        job_id: String,
+        content: String,
+        #[serde(default, alias = "source_url")]
+        source_url: String,
+    }
+
+    struct BridgeState {
+        port: u16,
+        token: String,
+        jobs: Mutex<Vec<QueuedJob>>,
+        results: Mutex<Vec<AiPatchWebBridgeResult>>,
+        seq: Mutex<u64>,
+        app: tauri::AppHandle,
+    }
+
+    static BRIDGE: OnceLock<Result<BridgeState, String>> = OnceLock::new();
+
+    fn now_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    fn splitmix64(mut x: u64) -> u64 {
+        x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
+    }
+
+    fn make_session_token() -> String {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id() as u64;
+        let stack_marker = 0u8;
+        let addr = (&stack_marker as *const u8) as usize as u64;
+        let seed_a = (nanos as u64) ^ pid.rotate_left(17) ^ addr.rotate_left(7);
+        let seed_b = ((nanos >> 64) as u64) ^ pid.wrapping_mul(0x517c_c1b7_2722_0a95) ^ addr;
+        format!("{:016x}{:016x}", splitmix64(seed_a), splitmix64(seed_b))
+    }
+
+    fn ct_eq(a: &str, b: &str) -> bool {
+        let ab = a.as_bytes();
+        let bb = b.as_bytes();
+        if ab.len() != bb.len() {
+            return false;
+        }
+        let mut diff: u8 = 0;
+        for i in 0..ab.len() {
+            diff |= ab[i] ^ bb[i];
+        }
+        diff == 0
+    }
+
+    fn write_json_response(
+        stream: &mut std::net::TcpStream,
+        status: &str,
+        body: &str,
+    ) {
+        let header = format!(
+            "HTTP/1.1 {status}\r\n\
+             Content-Type: application/json; charset=utf-8\r\n\
+             Content-Length: {}\r\n\
+             Cache-Control: no-store\r\n\
+             Connection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(header.as_bytes());
+        let _ = stream.write_all(body.as_bytes());
+    }
+
+    fn get_query_param(query: &str, key: &str) -> String {
+        for pair in query.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k == key {
+                    return percent_decode_utf8(v);
+                }
+            }
+        }
+        String::new()
+    }
+
+    fn handle_conn(mut stream: std::net::TcpStream, state: &BridgeState) {
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(10)));
+
+        let mut reader = match stream.try_clone() {
+            Ok(cloned) => BufReader::new(cloned),
+            Err(_) => return,
+        };
+
+        let mut request_line = String::new();
+        if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+            return;
+        }
+        let parts: Vec<&str> = request_line.trim().split_whitespace().collect();
+        if parts.len() < 2 {
+            return;
+        }
+        let method = parts[0].to_ascii_uppercase();
+        let raw_target = parts[1];
+        let (path_only, query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
+
+        let mut content_length: usize = 0;
+        let mut header_token = String::new();
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = trimmed.split_once(':') {
+                        let kl = k.trim();
+                        if kl.eq_ignore_ascii_case("content-length") {
+                            content_length = v.trim().parse::<usize>().unwrap_or(0);
+                        } else if kl.eq_ignore_ascii_case("x-atp-token") {
+                            header_token = v.trim().to_string();
+                        }
+                    }
+                }
+            }
+        }
+
+        if method == "OPTIONS" {
+            let _ = stream.write_all(
+                b"HTTP/1.1 204 No Content\r\n\
+                  Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+                  Access-Control-Allow-Headers: Content-Type, X-Atp-Token\r\n\
+                  Connection: close\r\n\r\n",
+            );
+            return;
+        }
+
+        let query_token = get_query_param(query, "token");
+        let provided_token = if !header_token.is_empty() {
+            header_token
+        } else {
+            query_token
+        };
+        if !ct_eq(&provided_token, &state.token) {
+            write_json_response(
+                &mut stream,
+                "403 Forbidden",
+                "{\"ok\":false,\"error\":\"Invalid bridge token\"}",
+            );
+            return;
+        }
+
+        if method == "GET" && path_only == "/ai-patch/template" {
+            let job_id = get_query_param(query, "id");
+            if job_id.trim().is_empty() {
+                write_json_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "{\"ok\":false,\"error\":\"Missing job id\"}",
+                );
+                return;
+            }
+            let now = now_ms();
+            let found = state.jobs.lock().ok().and_then(|mut guard| {
+                guard.retain(|j| now.saturating_sub(j.created_ms) <= JOB_TTL_MS);
+                guard.iter().find(|j| j.id == job_id).cloned()
+            });
+            match found {
+                Some(job) => {
+                    let resp = serde_json::json!({
+                        "ok": true,
+                        "id": job.id,
+                        "fileName": job.file_name,
+                        "targetTitle": job.target_title,
+                        "prompt": job.prompt,
+                        "jsonText": job.json_text,
+                    });
+                    write_json_response(&mut stream, "200 OK", &resp.to_string());
+                }
+                None => {
+                    write_json_response(
+                        &mut stream,
+                        "404 Not Found",
+                        "{\"ok\":false,\"error\":\"Job expired or not found\"}",
+                    );
+                }
+            }
+            return;
+        }
+
+        if method == "POST" && path_only == "/ai-patch/result" {
+            if content_length == 0 || content_length > MAX_BODY_BYTES {
+                write_json_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "{\"ok\":false,\"error\":\"Invalid payload size\"}",
+                );
+                return;
+            }
+            let mut body_buf = vec![0u8; content_length];
+            if reader.read_exact(&mut body_buf).is_err() {
+                write_json_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "{\"ok\":false,\"error\":\"Incomplete request body\"}",
+                );
+                return;
+            }
+            let Ok(incoming) = serde_json::from_slice::<IncomingResult>(&body_buf) else {
+                write_json_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "{\"ok\":false,\"error\":\"Invalid JSON payload\"}",
+                );
+                return;
+            };
+            if incoming.content.trim().is_empty() {
+                write_json_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "{\"ok\":false,\"error\":\"Empty content\"}",
+                );
+                return;
+            }
+            let trimmed_url = incoming.source_url.trim();
+            let lower_url = trimmed_url.to_ascii_lowercase();
+            let safe_source_url = if lower_url.starts_with("http://") || lower_url.starts_with("https://") {
+                trimmed_url.chars().take(500).collect::<String>()
+            } else {
+                String::new()
+            };
+            let result = AiPatchWebBridgeResult {
+                job_id: incoming.job_id.trim().chars().take(80).collect(),
+                content: incoming.content,
+                source_url: safe_source_url,
+                received_ms: now_ms(),
+            };
+            if let Ok(mut guard) = state.results.lock() {
+                if guard.len() >= MAX_RESULTS {
+                    guard.remove(0);
+                }
+                guard.push(result.clone());
+            }
+            let _ = state.app.emit_to("main", "ai-patch-bridge-result", &result);
+            write_json_response(&mut stream, "200 OK", "{\"ok\":true}");
+            return;
+        }
+
+        write_json_response(
+            &mut stream,
+            "404 Not Found",
+            "{\"ok\":false,\"error\":\"Not Found\"}",
+        );
+    }
+
+    fn ensure_started(app: &tauri::AppHandle) -> Result<&'static BridgeState, String> {
+        let res = BRIDGE.get_or_init(|| {
+            let mut bound: Option<TcpListener> = None;
+            for p in PREFERRED_PORTS {
+                if let Ok(l) = TcpListener::bind(("127.0.0.1", p)) {
+                    bound = Some(l);
+                    break;
+                }
+            }
+            let listener = match bound {
+                Some(l) => l,
+                None => TcpListener::bind("127.0.0.1:0")
+                    .map_err(|e| format!("启动 AI 补全本地桥接服务失败: {e}"))?,
+            };
+            let port = listener
+                .local_addr()
+                .map_err(|e| format!("读取 AI 补全桥接端口失败: {e}"))?
+                .port();
+            let token = make_session_token();
+            let state = BridgeState {
+                port,
+                token,
+                jobs: Mutex::new(Vec::new()),
+                results: Mutex::new(Vec::new()),
+                seq: Mutex::new(0),
+                app: app.clone(),
+            };
+            std::thread::spawn(move || {
+                for conn in listener.incoming().flatten() {
+                    if let Some(Ok(ref st)) = BRIDGE.get() {
+                        std::thread::spawn(move || handle_conn(conn, st));
+                    }
+                }
+            });
+            Ok(state)
+        });
+        match res {
+            Ok(st) => Ok(st),
+            Err(e) => Err(e.clone()),
+        }
+    }
+
+    pub fn queue_job(
+        app: &tauri::AppHandle,
+        file_name: String,
+        target_title: String,
+        prompt: String,
+        json_text: String,
+    ) -> Result<AiPatchWebBridgeJobInfo, String> {
+        if json_text.trim().is_empty() || json_text.len() > MAX_BODY_BYTES {
+            return Err("补全模板内容为空或超过 2MB 限制".to_string());
+        }
+        let st = ensure_started(app)?;
+        let now = now_ms();
+        let seq_val = {
+            let mut g = st.seq.lock().map_err(|_| "桥接序号锁异常".to_string())?;
+            *g = g.wrapping_add(1);
+            *g
+        };
+        let job_id = format!("job_{now:x}_{seq_val}");
+        let job = QueuedJob {
+            id: job_id.clone(),
+            file_name: file_name.trim().chars().take(120).collect(),
+            target_title: target_title.trim().chars().take(120).collect(),
+            prompt: prompt.trim().chars().take(1000).collect(),
+            json_text,
+            created_ms: now,
+        };
+        if let Ok(mut guard) = st.jobs.lock() {
+            guard.retain(|j| now.saturating_sub(j.created_ms) <= JOB_TTL_MS);
+            if guard.len() >= MAX_JOBS {
+                guard.remove(0);
+            }
+            guard.push(job);
+        }
+        Ok(AiPatchWebBridgeJobInfo {
+            port: st.port,
+            token: st.token.clone(),
+            job_id,
+        })
+    }
+
+    pub fn take_pending_results() -> Vec<AiPatchWebBridgeResult> {
+        if let Some(Ok(st)) = BRIDGE.get() {
+            if let Ok(mut guard) = st.results.lock() {
+                return std::mem::take(&mut *guard);
+            }
+        }
+        Vec::new()
+    }
+}
+
+#[tauri::command]
+fn cmd_queue_ai_patch_web_job(
+    app: tauri::AppHandle,
+    file_name: String,
+    target_title: String,
+    prompt: String,
+    json_text: String,
+) -> Result<AiPatchWebBridgeJobInfo, String> {
+    ai_patch_bridge::queue_job(&app, file_name, target_title, prompt, json_text)
+}
+
+#[tauri::command]
+fn cmd_take_pending_ai_patch_results() -> Vec<AiPatchWebBridgeResult> {
+    ai_patch_bridge::take_pending_results()
+}
+
 fn run_ai_curl_request(
     app: &tauri::AppHandle,
     method: &str,
@@ -8451,6 +8863,8 @@ pub fn run() {
             cmd_save_ai_config,
             cmd_get_default_download_dir,
             cmd_scan_ai_patch_downloads,
+            cmd_queue_ai_patch_web_job,
+            cmd_take_pending_ai_patch_results,
             cmd_ai_complete,
             cmd_ai_get,
             cmd_detect_windows_proxy,

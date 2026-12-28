@@ -1,0 +1,575 @@
+import { getTauriInvoke } from './links';
+
+export interface AiPatchWebBridgeJobInfo {
+  port: number;
+  token: string;
+  jobId: string;
+}
+
+export interface AiPatchWebBridgeResult {
+  jobId: string;
+  content: string;
+  sourceUrl: string;
+  receivedMs: number;
+}
+
+const DEFAULT_WEB_AI_MATCHES = [
+  'https://chatgpt.com/*',
+  'https://chat.openai.com/*',
+  'https://gemini.google.com/*',
+  'https://claude.ai/*',
+  'https://chat.deepseek.com/*',
+  'https://kimi.moonshot.cn/*',
+  'https://www.kimi.com/*',
+  'https://www.doubao.com/*',
+  'https://chat.qwen.ai/*',
+  'https://yuanbao.tencent.com/*',
+  'https://tongyi.aliyun.com/*',
+  'https://poe.com/*',
+  'https://grok.com/*',
+  'https://www.perplexity.ai/*',
+];
+
+export const WEB_AI_QUICK_PRESETS: Array<{ label: string; url: string }> = [
+  { label: 'Gemini', url: 'https://gemini.google.com/app' },
+  { label: 'ChatGPT', url: 'https://chatgpt.com/' },
+  { label: 'DeepSeek', url: 'https://chat.deepseek.com/' },
+  { label: 'Claude', url: 'https://claude.ai/new' },
+  { label: 'Kimi', url: 'https://www.kimi.com/' },
+];
+
+export function normalizeWebAiUrl(raw: string): string {
+  const trimmed = String(raw || '').trim().slice(0, 500);
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+export function buildWebAiPrompt(targetTitle: string): string {
+  const name = String(targetTitle || '').trim();
+  const label = name ? `《${name}》` : '该条目';
+  return `请读取附件 JSON 模板中的 _guide 规则，联网查询并完整补全${label}的空缺字段。请仅返回一个合法的 json 代码块，不要修改 _block、_patchToken、animeId、sourceId、epNo。`;
+}
+
+export async function queueAndOpenWebAiTemplate(params: {
+  webAiUrl: string;
+  fileName: string;
+  targetTitle: string;
+  payload: unknown;
+}): Promise<{ ok: boolean; error?: string }> {
+  const safeUrl = normalizeWebAiUrl(params.webAiUrl);
+  if (!safeUrl) {
+    return { ok: false, error: '请先填写有效的网页 AI 对话网址（需以 https:// 或 http:// 开头）' };
+  }
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return { ok: false, error: '当前为网页版环境，仅桌面版 EXE 支持通过本地桥接发送到油猴脚本' };
+  }
+  let jsonText = '';
+  try {
+    jsonText = JSON.stringify(params.payload, null, 2);
+  } catch {
+    return { ok: false, error: '模板序列化失败' };
+  }
+  try {
+    const job = (await invoke('cmd_queue_ai_patch_web_job', {
+      fileName: params.fileName || 'ai_patch_template.json',
+      targetTitle: params.targetTitle || '',
+      prompt: buildWebAiPrompt(params.targetTitle),
+      jsonText,
+    })) as AiPatchWebBridgeJobInfo;
+    if (!job || !job.port || !job.token || !job.jobId) {
+      return { ok: false, error: '本地桥接服务未返回有效令牌' };
+    }
+    const bridgeParams = `atp_port=${encodeURIComponent(String(job.port))}&atp_tok=${encodeURIComponent(job.token)}&atp_job=${encodeURIComponent(job.jobId)}`;
+    const destUrl = safeUrl.includes('#') ? `${safeUrl}&${bridgeParams}` : `${safeUrl}#${bridgeParams}`;
+    await invoke('cmd_open_external_url', { url: destUrl });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function takePendingWebAiResults(): Promise<AiPatchWebBridgeResult[]> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return [];
+  try {
+    const list = (await invoke('cmd_take_pending_ai_patch_results')) as AiPatchWebBridgeResult[];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export function listenWebAiBridgeResults(
+  onResult: (item: AiPatchWebBridgeResult) => void
+): () => void {
+  let disposed = false;
+  let unlistenFn: (() => void) | null = null;
+  const win = window as unknown as {
+    __TAURI__?: {
+      event?: {
+        listen?: (event: string, cb: (ev: { payload?: unknown }) => void) => Promise<() => void>;
+      };
+    };
+  };
+  const listenApi = win.__TAURI__?.event?.listen;
+  if (listenApi) {
+    void listenApi('ai-patch-bridge-result', (ev) => {
+      if (disposed || !ev.payload || typeof ev.payload !== 'object') return;
+      const p = ev.payload as Partial<AiPatchWebBridgeResult>;
+      if (typeof p.content === 'string' && p.content.trim()) {
+        onResult({
+          jobId: typeof p.jobId === 'string' ? p.jobId : '',
+          content: p.content,
+          sourceUrl: typeof p.sourceUrl === 'string' ? p.sourceUrl : '',
+          receivedMs: typeof p.receivedMs === 'number' ? p.receivedMs : Date.now(),
+        });
+      }
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else unlistenFn = unlisten;
+      })
+      .catch(() => {});
+  }
+  return () => {
+    disposed = true;
+    if (unlistenFn) {
+      unlistenFn();
+      unlistenFn = null;
+    }
+  };
+}
+
+export function generateAiPatchUserscript(extraWebAiUrl?: string): string {
+  const matches = new Set<string>(DEFAULT_WEB_AI_MATCHES);
+  const safeExtra = normalizeWebAiUrl(extraWebAiUrl || '');
+  if (safeExtra) {
+    try {
+      const origin = new URL(safeExtra).origin;
+      if (origin && origin !== 'null') {
+        matches.add(`${origin}/*`);
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  const matchLines = Array.from(matches)
+    .map((m) => `// @match        ${m}`)
+    .join('\n');
+
+  return `// ==UserScript==
+// @name         追番看板 AI 补全桥接助手
+// @namespace    https://local.anime-tracker-pro/ai-bridge
+// @version      1.0.0
+// @description  自动把「追番养肥看板」导出的 JSON 模板挂载到网页端 AI 对话框，并在 AI 回复 JSON 后提供一键回传按钮
+${matchLines}
+// @connect      127.0.0.1
+// @grant        GM_xmlhttpRequest
+// @run-at       document-idle
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  const SESSION_KEY = 'atp_ai_bridge_session_v1';
+  const TOAST_ID = 'atp-ai-bridge-toast';
+  let activeSession = loadSession();
+  let handlingJobId = '';
+  let lastSentCanonical = '';
+
+  function loadSession() {
+    try {
+      const raw = sessionStorage.getItem(SESSION_KEY);
+      if (!raw) return null;
+      const obj = JSON.parse(raw);
+      if (obj && obj.port && obj.tok) return obj;
+    } catch (_) {}
+    return null;
+  }
+
+  function saveSession(s) {
+    activeSession = s;
+    try {
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(s));
+    } catch (_) {}
+  }
+
+  function readBridgeHash() {
+    const rawHash = location.hash.replace(/^#/, '');
+    if (!rawHash || !rawHash.includes('atp_port=')) return null;
+    const params = new URLSearchParams(rawHash);
+    const port = Number(params.get('atp_port') || 0);
+    const tok = (params.get('atp_tok') || '').trim();
+    const job = (params.get('atp_job') || '').trim();
+    if (!port || !tok || !job) return null;
+
+    // Strip bridge params from visible URL / history immediately
+    params.delete('atp_port');
+    params.delete('atp_tok');
+    params.delete('atp_job');
+    const rest = params.toString();
+    const cleanUrl = location.pathname + location.search + (rest ? '#' + rest : '');
+    try {
+      history.replaceState(null, '', cleanUrl);
+    } catch (_) {}
+
+    return { port, tok, job };
+  }
+
+  function getOrCreateToast() {
+    let box = document.getElementById(TOAST_ID);
+    if (box) return box;
+    box = document.createElement('div');
+    box.id = TOAST_ID;
+    box.style.cssText = [
+      'position:fixed',
+      'right:18px',
+      'bottom:18px',
+      'z-index:2147483647',
+      'max-width:320px',
+      'background:#18181b',
+      'color:#fafafa',
+      'border:1px solid #3f3f46',
+      'border-radius:12px',
+      'padding:10px 12px',
+      'font:12px/1.5 system-ui,-apple-system,sans-serif',
+      'box-shadow:0 12px 32px rgba(0,0,0,.28)',
+      'display:flex',
+      'flex-direction:column',
+      'gap:8px',
+    ].join(';');
+    document.body.appendChild(box);
+    return box;
+  }
+
+  function showToast(msg, actions, autoHideMs) {
+    const box = getOrCreateToast();
+    while (box.firstChild) box.removeChild(box.firstChild);
+
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:flex-start;justify-content:space-between;gap:8px;';
+    const text = document.createElement('span');
+    text.textContent = msg;
+    row.appendChild(text);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = '×';
+    closeBtn.style.cssText = 'background:transparent;border:none;color:#a1a1aa;font-size:15px;cursor:pointer;padding:0 2px;line-height:1;';
+    closeBtn.addEventListener('click', () => box.remove());
+    row.appendChild(closeBtn);
+    box.appendChild(row);
+
+    if (Array.isArray(actions) && actions.length > 0) {
+      const btnRow = document.createElement('div');
+      btnRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;';
+      actions.forEach((act) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = act.label;
+        b.style.cssText = 'background:#4f46e5;color:#fff;border:none;border-radius:7px;padding:4px 9px;font-size:11px;font-weight:600;cursor:pointer;';
+        b.addEventListener('click', act.onClick);
+        btnRow.appendChild(b);
+      });
+      box.appendChild(btnRow);
+    }
+    if (autoHideMs > 0) {
+      setTimeout(() => {
+        if (document.getElementById(TOAST_ID) === box && (!actions || actions.length === 0)) {
+          box.remove();
+        }
+      }, autoHideMs);
+    }
+  }
+
+  function downloadJsonFile(fileName, content) {
+    const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName || 'ai_patch_template.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function findComposerInput() {
+    const candidates = Array.from(
+      document.querySelectorAll('textarea, [contenteditable="true"][role="textbox"], [contenteditable="true"]')
+    );
+    return (
+      candidates.find((el) => {
+        const rect = el.getBoundingClientRect();
+        return rect.width > 120 && rect.height >= 20 && !el.closest('#' + TOAST_ID);
+      }) || null
+    );
+  }
+
+  function insertTextIntoComposer(text) {
+    const el = findComposerInput();
+    if (!el) return false;
+    el.focus();
+    if (el.tagName === 'TEXTAREA') {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+      if (setter) setter.call(el, text);
+      else el.value = text;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }
+    try {
+      const ok = document.execCommand('insertText', false, text);
+      if (ok) return true;
+    } catch (_) {}
+    el.textContent = text;
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+    return true;
+  }
+
+  function findFileInput() {
+    const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
+    if (inputs.length === 0) return null;
+    const jsonFriendly = inputs.find((inp) => {
+      const acc = (inp.getAttribute('accept') || '').toLowerCase();
+      return !acc || acc.includes('json') || acc.includes('*/*') || acc.includes('text') || acc.includes('.txt');
+    });
+    return jsonFriendly || inputs[inputs.length - 1];
+  }
+
+  function tryAttachFile(fileName, jsonText) {
+    const inp = findFileInput();
+    if (!inp) return false;
+    try {
+      const file = new File([jsonText], fileName || 'ai_patch_template.json', {
+        type: 'application/json',
+      });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function tryFetchAndAttach(session) {
+    if (!session || handlingJobId === session.job) return;
+    handlingJobId = session.job;
+    showToast('追番看板：正在拉取 JSON 补全模板...', [], 0);
+    GM_xmlhttpRequest({
+      method: 'GET',
+      url: 'http://127.0.0.1:' + session.port + '/ai-patch/template?id=' + encodeURIComponent(session.job),
+      headers: { 'X-Atp-Token': session.tok },
+      timeout: 10000,
+      onload: (resp) => {
+        if (resp.status !== 200) {
+          showToast('追番看板：模板拉取失败（可能已过期或软件已重启）', [], 5000);
+          return;
+        }
+        let data;
+        try {
+          data = JSON.parse(resp.responseText);
+        } catch (_) {
+          showToast('追番看板：本地返回的模板格式异常', [], 5000);
+          return;
+        }
+        const fileName = data.fileName || 'ai_patch_template.json';
+        const prompt = data.prompt || '请按附件 JSON 中的 _guide 规则补全字段，仅返回合法 json 代码块。';
+        const jsonText = data.jsonText || '';
+        if (!jsonText) return;
+        try {
+          lastSentCanonical = JSON.stringify(JSON.parse(jsonText));
+        } catch (_) {
+          lastSentCanonical = jsonText.trim();
+        }
+
+        let attempts = 0;
+        const maxAttempts = 10;
+        const tryOnce = () => {
+          attempts += 1;
+          const attached = tryAttachFile(fileName, jsonText);
+          if (attached) {
+            insertTextIntoComposer(prompt);
+            showToast('已挂载 ' + fileName + '，核对后点击发送；AI 回复 JSON 后可一键回传软件。', [], 6000);
+            return;
+          }
+          if (attempts < maxAttempts) {
+            setTimeout(tryOnce, 700);
+            return;
+          }
+          showToast('当前页面未检测到可自动上传的附件框，请选择一种方式：', [
+            {
+              label: '填入 JSON 文本',
+              onClick: () => {
+                const combined = prompt + '\\n\\n\`\`\`json\\n' + jsonText + '\\n\`\`\`';
+                if (insertTextIntoComposer(combined)) {
+                  showToast('已将模板填入输入框，请核对后发送。', [], 4000);
+                } else {
+                  navigator.clipboard?.writeText(combined).catch(() => {});
+                  showToast('已复制到剪贴板，请直接 Ctrl+V 粘贴。', [], 4000);
+                }
+              },
+            },
+            {
+              label: '下载 .json',
+              onClick: () => downloadJsonFile(fileName, jsonText),
+            },
+          ], 0);
+        };
+        tryOnce();
+      },
+      onerror: () => {
+        showToast('无法连接追番看板本地桥接，请确认软件处于打开状态且油猴已允许访问 127.0.0.1。', [], 6000);
+      },
+    });
+  }
+
+  function sendResultToApp(content, btn) {
+    if (!activeSession) {
+      showToast('未找到当前会话的软件桥接信息，请从软件重新打开网页 AI。', [], 4500);
+      return;
+    }
+    const prevText = btn.textContent;
+    btn.textContent = '回传中...';
+    btn.disabled = true;
+    GM_xmlhttpRequest({
+      method: 'POST',
+      url: 'http://127.0.0.1:' + activeSession.port + '/ai-patch/result',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Atp-Token': activeSession.tok,
+      },
+      data: JSON.stringify({
+        jobId: activeSession.job || '',
+        content: content,
+        sourceUrl: location.href,
+      }),
+      timeout: 12000,
+      onload: (resp) => {
+        if (resp.status >= 200 && resp.status < 300) {
+          btn.textContent = '已回传到软件';
+          showToast('已回传到追番看板预览条，切回软件核对即可导入。', [], 4500);
+        } else {
+          btn.textContent = prevText;
+          btn.disabled = false;
+          showToast('回传失败（状态 ' + resp.status + '），请确认软件未重启。', [], 4500);
+        }
+      },
+      onerror: () => {
+        btn.textContent = prevText;
+        btn.disabled = false;
+        showToast('无法连接追番看板，请确认软件仍在运行。', [], 4500);
+      },
+    });
+  }
+
+  function extractPatchJson(rawText) {
+    const s = String(rawText || '').trim();
+    if (!s || (!s.includes('anime_patch') && !s.includes('series_source_patch'))) return null;
+    try {
+      const obj = JSON.parse(s);
+      if (obj && (obj._block === 'anime_patch' || obj._block === 'series_source_patch')) {
+        if (lastSentCanonical && JSON.stringify(obj) === lastSentCanonical) return null;
+        return s;
+      }
+    } catch (_) {
+      const first = s.indexOf('{');
+      const last = s.lastIndexOf('}');
+      if (first !== -1 && last > first) {
+        const sliced = s.slice(first, last + 1);
+        try {
+          const obj = JSON.parse(sliced);
+          if (obj && (obj._block === 'anime_patch' || obj._block === 'series_source_patch')) {
+            if (lastSentCanonical && JSON.stringify(obj) === lastSentCanonical) return null;
+            return sliced;
+          }
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+
+  function scanCodeBlocks() {
+    if (!activeSession) return;
+    const blocks = document.querySelectorAll('pre');
+    blocks.forEach((pre) => {
+      if (pre.dataset.atpBridgeScanned === '1') return;
+      const codeEl = pre.querySelector('code') || pre;
+      const validJson = extractPatchJson(codeEl.textContent || '');
+      if (!validJson) return;
+      pre.dataset.atpBridgeScanned = '1';
+
+      const bar = document.createElement('div');
+      bar.style.cssText = 'display:flex;justify-content:flex-end;margin:4px 0;';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = '回传到追番看板';
+      btn.style.cssText = 'background:#059669;color:#fff;border:none;border-radius:7px;padding:4px 10px;font:600 11px/1.4 system-ui,sans-serif;cursor:pointer;';
+      btn.addEventListener('click', () => sendResultToApp(validJson, btn));
+      bar.appendChild(btn);
+      if (pre.parentNode) {
+        pre.parentNode.insertBefore(bar, pre);
+      }
+    });
+  }
+
+  function initBridge() {
+    const fromHash = readBridgeHash();
+    if (fromHash) {
+      saveSession(fromHash);
+      tryFetchAndAttach(fromHash);
+    }
+    let scanTimer = null;
+    const scheduleScan = () => {
+      if (scanTimer) clearTimeout(scanTimer);
+      scanTimer = setTimeout(() => {
+        scanTimer = null;
+        scanCodeBlocks();
+      }, 650);
+    };
+    const obs = new MutationObserver(scheduleScan);
+    if (document.body) {
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+    }
+    scheduleScan();
+  }
+
+  window.addEventListener('hashchange', () => {
+    const fromHash = readBridgeHash();
+    if (fromHash) {
+      saveSession(fromHash);
+      tryFetchAndAttach(fromHash);
+    }
+  });
+
+  initBridge();
+})();
+`;
+}
+
+export function downloadUserscriptFile(extraWebAiUrl?: string): void {
+  const code = generateAiPatchUserscript(extraWebAiUrl);
+  const blob = new Blob([code], { type: 'text/javascript;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'anime_tracker_ai_bridge.user.js';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
