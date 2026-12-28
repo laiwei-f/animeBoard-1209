@@ -419,6 +419,12 @@ export interface ExtraTrackPalette {
   aired: string;
   btnSolid: string;
   btnSoft: string;
+  headBg: string;
+  watchedCard: string;
+  hoverCard: string;
+  checkBtn: string;
+  cardBorder: string;
+  jumpBtn: string;
 }
 
 export function getExtraTrackPalette(extraType?: string): ExtraTrackPalette {
@@ -429,6 +435,12 @@ export function getExtraTrackPalette(extraType?: string): ExtraTrackPalette {
       aired: 'bg-violet-600/15',
       btnSolid: 'bg-violet-600 hover:bg-violet-700 text-white',
       btnSoft: 'bg-violet-50 hover:bg-violet-600 text-violet-700 hover:text-white',
+      headBg: 'bg-violet-50/70 border-violet-200/80',
+      watchedCard: 'border-violet-200 bg-violet-50/50',
+      hoverCard: 'hover:border-violet-300',
+      checkBtn: 'bg-violet-600 text-white',
+      cardBorder: 'border-violet-200/90',
+      jumpBtn: 'text-violet-700 border-violet-200 hover:bg-violet-600 hover:text-white',
     };
   }
   if (extraType === '特别篇') {
@@ -438,6 +450,12 @@ export function getExtraTrackPalette(extraType?: string): ExtraTrackPalette {
       aired: 'bg-sky-600/15',
       btnSolid: 'bg-sky-600 hover:bg-sky-700 text-white',
       btnSoft: 'bg-sky-50 hover:bg-sky-600 text-sky-700 hover:text-white',
+      headBg: 'bg-sky-50/70 border-sky-200/80',
+      watchedCard: 'border-sky-200 bg-sky-50/50',
+      hoverCard: 'hover:border-sky-300',
+      checkBtn: 'bg-sky-600 text-white',
+      cardBorder: 'border-sky-200/90',
+      jumpBtn: 'text-sky-700 border-sky-200 hover:bg-sky-600 hover:text-white',
     };
   }
   if (extraType === 'OAD') {
@@ -447,6 +465,12 @@ export function getExtraTrackPalette(extraType?: string): ExtraTrackPalette {
       aired: 'bg-[#c45d87]/15',
       btnSolid: 'bg-[#c45d87] hover:bg-[#a9486f] text-white',
       btnSoft: 'bg-[#c45d87]/10 hover:bg-[#c45d87] text-[#a9486f] hover:text-white',
+      headBg: 'bg-[#c45d87]/10 border-[#c45d87]/30',
+      watchedCard: 'border-[#c45d87]/35 bg-[#c45d87]/10',
+      hoverCard: 'hover:border-[#c45d87]/55',
+      checkBtn: 'bg-[#c45d87] text-white',
+      cardBorder: 'border-[#c45d87]/35',
+      jumpBtn: 'text-[#ab4971] border-[#c45d87]/30 hover:bg-[#c45d87] hover:text-white',
     };
   }
   return {
@@ -455,6 +479,12 @@ export function getExtraTrackPalette(extraType?: string): ExtraTrackPalette {
     aired: 'bg-[#b86f4c]/15',
     btnSolid: 'bg-[#b86f4c] hover:bg-[#9e5a3a] text-white',
     btnSoft: 'bg-[#b86f4c]/10 hover:bg-[#b86f4c] text-[#9e5a3a] hover:text-white',
+    headBg: 'bg-[#b86f4c]/10 border-[#b86f4c]/30',
+    watchedCard: 'border-[#b86f4c]/35 bg-[#b86f4c]/10',
+    hoverCard: 'hover:border-[#b86f4c]/55',
+    checkBtn: 'bg-[#b86f4c] text-white',
+    cardBorder: 'border-[#b86f4c]/35',
+    jumpBtn: 'text-[#a65f3d] border-[#b86f4c]/30 hover:bg-[#b86f4c] hover:text-white',
   };
 }
 
