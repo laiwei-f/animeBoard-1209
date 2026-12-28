@@ -172,7 +172,7 @@ export function generateAiPatchUserscript(extraWebAiUrl?: string): string {
   return `// ==UserScript==
 // @name         追番看板 AI 补全桥接助手
 // @namespace    https://local.anime-tracker-pro/ai-bridge
-// @version      1.0.0
+// @version      1.0.1
 // @description  自动把「追番养肥看板」导出的 JSON 模板挂载到网页端 AI 对话框，并在 AI 回复 JSON 后提供一键回传按钮
 ${matchLines}
 // @connect      127.0.0.1
@@ -339,31 +339,133 @@ ${matchLines}
     return true;
   }
 
-  function findFileInput() {
-    const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
-    if (inputs.length === 0) return null;
-    const jsonFriendly = inputs.find((inp) => {
-      const acc = (inp.getAttribute('accept') || '').toLowerCase();
-      return !acc || acc.includes('json') || acc.includes('*/*') || acc.includes('text') || acc.includes('.txt');
-    });
-    return jsonFriendly || inputs[inputs.length - 1];
+  function isJsonCompatibleAccept(acc) {
+    const a = String(acc || '').trim().toLowerCase();
+    if (!a) return true;
+    if (
+      a.includes('json') ||
+      a.includes('*/*') ||
+      a.includes('text/') ||
+      a.includes('.txt') ||
+      a.includes('application/*') ||
+      a.includes('application/octet-stream')
+    ) {
+      return true;
+    }
+    return false;
   }
 
-  function tryAttachFile(fileName, jsonText) {
+  function findFileInput() {
+    const inputs = Array.from(document.querySelectorAll('input[type="file"]')).filter(
+      (inp) => !inp.disabled && isJsonCompatibleAccept(inp.getAttribute('accept'))
+    );
+    if (inputs.length === 0) return null;
+    const explicitJson = inputs.find((inp) => {
+      const acc = (inp.getAttribute('accept') || '').toLowerCase();
+      return acc.includes('json') || acc.includes('*/*') || acc.includes('text/');
+    });
+    if (explicitJson) return explicitJson;
+    // Prefer an input closest to the composer box
+    const composer = findComposerInput();
+    if (composer) {
+      let cur = composer.parentElement;
+      for (let depth = 0; depth < 6 && cur; depth++) {
+        const inside = inputs.find((inp) => cur.contains(inp));
+        if (inside) return inside;
+        cur = cur.parentElement;
+      }
+    }
+    return inputs[inputs.length - 1];
+  }
+
+  function buildTemplateFile(fileName, jsonText) {
+    return new File([jsonText], fileName || 'ai_patch_template.json', {
+      type: 'application/json',
+    });
+  }
+
+  function tryAttachViaInput(fileName, jsonText) {
     const inp = findFileInput();
     if (!inp) return false;
     try {
-      const file = new File([jsonText], fileName || 'ai_patch_template.json', {
-        type: 'application/json',
-      });
       const dt = new DataTransfer();
-      dt.items.add(file);
+      dt.items.add(buildTemplateFile(fileName, jsonText));
       inp.files = dt.files;
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
       inp.dispatchEvent(new Event('change', { bubbles: true }));
       return true;
     } catch (_) {
       return false;
     }
+  }
+
+  function tryAttachViaComposerDropOrPaste(fileName, jsonText) {
+    const composer = findComposerInput();
+    if (!composer) return false;
+    const target = composer.closest('form') || composer.parentElement || composer;
+    try {
+      const file = buildTemplateFile(fileName, jsonText);
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      const dropEv = new DragEvent('drop', {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: dt,
+      });
+      target.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      target.dispatchEvent(dropEv);
+      composer.focus();
+      const pasteDt = new DataTransfer();
+      pasteDt.items.add(file);
+      const pasteEv = new ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: pasteDt,
+      });
+      composer.dispatchEvent(pasteEv);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function hasAttachmentChipVisible(fileName) {
+    const base = String(fileName || '').replace(/\\.json$/i, '');
+    const snippet = base.slice(0, 6);
+    if (!snippet) return false;
+    const composer = findComposerInput();
+    if (!composer) return false;
+    let scope = composer.closest('form');
+    if (!scope) {
+      let cur = composer.parentElement;
+      scope = cur;
+      for (let i = 0; i < 5 && cur && cur !== document.body && cur.tagName !== 'MAIN'; i++) {
+        scope = cur;
+        cur = cur.parentElement;
+      }
+    }
+    if (!scope) return false;
+    const toastEl = document.getElementById(TOAST_ID);
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent) continue;
+      if (composer && composer.contains(parent)) continue;
+      if (toastEl && toastEl.contains(parent)) continue;
+      if ((node.textContent || '').includes(snippet)) return true;
+    }
+    // Also check aria-label / title attributes on chips inside composer scope
+    const labeled = scope.querySelectorAll('[aria-label], [title]');
+    for (let i = 0; i < labeled.length; i++) {
+      const el = labeled[i];
+      if (composer && composer.contains(el)) continue;
+      if (toastEl && toastEl.contains(el)) continue;
+      const meta = (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '');
+      if (meta.includes(snippet)) return true;
+    }
+    return false;
   }
 
   function tryFetchAndAttach(session) {
@@ -400,20 +502,25 @@ ${matchLines}
         }
 
         let attempts = 0;
-        const maxAttempts = 10;
-        const tryOnce = () => {
-          attempts += 1;
-          const attached = tryAttachFile(fileName, jsonText);
-          if (attached) {
-            insertTextIntoComposer(prompt);
-            showToast('已挂载 ' + fileName + '，核对后点击发送；AI 回复 JSON 后可一键回传软件。', [], 6000);
-            return;
-          }
-          if (attempts < maxAttempts) {
-            setTimeout(tryOnce, 700);
-            return;
-          }
-          showToast('当前页面未检测到可自动上传的附件框，请选择一种方式：', [
+        const maxAttempts = 12;
+        let promptFilled = false;
+        const showManualFallback = () => {
+          showToast('未能自动确认 .json 附件已挂载，你可以：', [
+            {
+              label: '重试挂载',
+              onClick: () => {
+                if (!tryAttachViaInput(fileName, jsonText)) {
+                  tryAttachViaComposerDropOrPaste(fileName, jsonText);
+                }
+                setTimeout(() => {
+                  if (hasAttachmentChipVisible(fileName)) {
+                    showToast('已挂载 ' + fileName + '，核对后点击发送。', [], 5000);
+                  } else {
+                    showManualFallback();
+                  }
+                }, 1000);
+              },
+            },
             {
               label: '填入 JSON 文本',
               onClick: () => {
@@ -431,6 +538,54 @@ ${matchLines}
               onClick: () => downloadJsonFile(fileName, jsonText),
             },
           ], 0);
+        };
+
+        const fillPromptOnce = () => {
+          if (promptFilled) return;
+          if (insertTextIntoComposer(prompt)) promptFilled = true;
+        };
+
+        const tryOnce = () => {
+          attempts += 1;
+          const viaInput = tryAttachViaInput(fileName, jsonText);
+          if (viaInput) {
+            fillPromptOnce();
+            setTimeout(() => {
+              if (hasAttachmentChipVisible(fileName)) {
+                showToast('已挂载 ' + fileName + '，核对后点击发送。', [], 6000);
+              } else {
+                // Input existed but site ignored it -> try drop/paste fallback
+                tryAttachViaComposerDropOrPaste(fileName, jsonText);
+                setTimeout(() => {
+                  if (hasAttachmentChipVisible(fileName)) {
+                    showToast('已挂载 ' + fileName + '，核对后点击发送。', [], 6000);
+                  } else {
+                    showManualFallback();
+                  }
+                }, 1000);
+              }
+            }, 1100);
+            return;
+          }
+          if (attempts === 4) {
+            // Try drop/paste halfway through in case the page hides <input type="file"> until menu open
+            tryAttachViaComposerDropOrPaste(fileName, jsonText);
+            setTimeout(() => {
+              if (hasAttachmentChipVisible(fileName)) {
+                fillPromptOnce();
+                showToast('已挂载 ' + fileName + '，核对后点击发送。', [], 6000);
+              } else {
+                tryOnce();
+              }
+            }, 900);
+            return;
+          }
+          if (attempts < maxAttempts) {
+            setTimeout(tryOnce, 700);
+            return;
+          }
+          fillPromptOnce();
+          showManualFallback();
         };
         tryOnce();
       },
