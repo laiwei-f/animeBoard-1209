@@ -55,7 +55,7 @@ export function normalizeWebAiUrl(raw: string): string {
 export function buildWebAiPrompt(targetTitle: string): string {
   const name = String(targetTitle || '').trim();
   const label = name ? `《${name}》` : '该条目';
-  return `请读取附件 JSON 模板中的 _guide 规则，联网查询并完整补全${label}的空缺字段。请仅返回一个合法的 json 代码块，不要修改 _block、_patchToken、animeId、sourceId、epNo。`;
+  return `请读取附件 JSON 模板中的 _guide 规则，联网查询并完整补全${label}的空缺字段。请优先直接生成并提供可下载的 .json 文件给我，不要在对话里直接输出大段 JSON 代码（若当前平台不支持生成文件附件，再退回仅返回一个合法的 json 代码块）。不要修改 _block、_patchToken、animeId、sourceId、epNo。`;
 }
 
 export async function queueAndOpenWebAiTemplate(params: {
@@ -388,7 +388,9 @@ ${matchLines}
           return;
         }
         const fileName = data.fileName || 'ai_patch_template.json';
-        const prompt = data.prompt || '请按附件 JSON 中的 _guide 规则补全字段，仅返回合法 json 代码块。';
+        const prompt =
+          data.prompt ||
+          '请读取附件 JSON 中的 _guide 规则完整补全空缺字段，优先直接生成可下载的 .json 文件给我，不要在对话里输出大段代码（不支持生成文件时再仅返回一个合法 json 代码块）。';
         const jsonText = data.jsonText || '';
         if (!jsonText) return;
         try {

@@ -1126,7 +1126,7 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
                       <span>点击「下载 JSON 模板」时同时打开该网页并自动挂载模板</span>
                     </label>
                     <p className="text-[10px] text-zinc-400 leading-relaxed">
-                      首次使用请先导出油猴脚本并拖入浏览器 Tampermonkey 安装；打开对话后脚本会自动尝试挂载 .json 附件（不支持上传的站点可点浮动按钮填入文本），AI 回复 JSON 后点「回传到追番看板」即可进入预览。
+                      首次使用请先导出油猴脚本并拖入浏览器 Tampermonkey 安装；打开对话后脚本会自动尝试挂载 .json 附件，优先让 AI 直接返回可下载的 .json 文件（下载后切回软件自动识别）；若 AI 只输出代码块，也可点「回传到追番看板」直接进入预览。
                     </p>
                   </div>
 
