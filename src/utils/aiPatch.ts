@@ -242,6 +242,10 @@ export function buildSourceAiPatch(src: SeriesSource): SourceAiPatch {
   const byKindCounter: Record<string, number> = {};
   const volumes: SourceAiPatchVolume[] = [];
 
+  const knownMainTotal = Math.max(
+    Number(src.total) || 0,
+    readKindTotal(src, '正卷')
+  );
   if (normalized.length > 0) {
     normalized.forEach((v) => {
       const k = VALID_VOL_KINDS.has(v.kind) ? v.kind : '正卷';
@@ -256,8 +260,21 @@ export function buildSourceAiPatch(src: SeriesSource): SourceAiPatch {
         links: normalizeLinkList(v),
       });
     });
+    // Pad missing main volume slots up to known total so template stays complete
+    const existingMainCount = byKindCounter['正卷'] || 0;
+    const cappedMainTotal = Math.min(300, knownMainTotal);
+    for (let i = existingMainCount + 1; i <= cappedMainTotal; i++) {
+      volumes.push({
+        kind: '正卷',
+        volNo: i,
+        name: '',
+        date: '',
+        intro: '',
+        links: [],
+      });
+    }
   } else {
-    const count = Math.max(1, Number(src.total) || 1);
+    const count = Math.max(1, Math.min(300, knownMainTotal || 1));
     for (let i = 1; i <= count; i++) {
       volumes.push({
         kind: '正卷',
@@ -270,10 +287,15 @@ export function buildSourceAiPatch(src: SeriesSource): SourceAiPatch {
     }
   }
 
+  const finalTemplateMainTotal = Math.max(
+    knownMainTotal,
+    volumes.filter((v) => v.kind === '正卷').length
+  );
+
   return {
     _block: 'series_source_patch',
     _guide:
-      '请根据作品信息联网查询并补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、_patchToken（若有）、sourceId、kind、volNo；2) note 填写作品简介/备注，startVol 为正卷起始卷号（默认1）；3) volumes 数组中每一卷都必须逐卷完整填写 name、date 和 intro，严禁只填发售日或只填前几卷就留空/省略后续卷（卷数较多时请将每卷 intro 精简为 1~2 句以确保全部填完）；4) name 填写该卷官方中文卷名/副标题（若轻小说等原作本身无独立副标题，请填写该卷核心篇章名或主标题，如不确定再留空 ""）；5) date 填写发售日期（支持 YYYY-MM-DD、YYYY-MM 或 YYYY）；6) intro 填写该卷简洁中文剧情简介；7) links 为 [{"label":"名称","url":"网址"}]；8) 如完全查不到请留空字符串 ""，不要编造。',
+      '请先联网核实该作品【最新已发售的总卷数/话数（total）】与【最新连载状态（status：连载中 / 已完结）】，再补全此 JSON 的空缺字段并【仅返回合法的 JSON】。规则：1) 不要修改 _block、_patchToken（若有）、sourceId，也不要改动已有卷的 kind 和 volNo；2) 若实际已发售正卷数多于模板 volumes 中的正卷数，必须把 total 更新为最新已发售总数，并在 volumes 末尾按连续 volNo 一次性追加补齐全部后续已发售正卷（严禁停在模板原有卷数，也严禁回复"如需后续卷请再发模板"）；3) volumes 中每一卷都必须逐卷填写 name、date 和 intro，不要只填发售日或省略后续卷（卷数超过 15 卷时请把每卷 intro 精简为 1 句中文以确保全部一次性填完）；4) name 填写该卷官方中文卷名/副标题（若轻小说等原作本身无独立副标题，请填写该卷核心篇章名或主标题，如不确定再留空 ""）；5) date 填写发售日期（支持 YYYY-MM-DD、YYYY-MM 或 YYYY）；6) intro 填写简洁中文剧情简介；7) note 填写作品简介/备注，startVol 为正卷起始卷号（默认1）；8) 不要把另一部独立书名的外传/续作混入当前正卷；links 为 [{"label":"名称","url":"网址"}]；如完全查不到请留空 ""，不要编造。',
     sourceId: src.id,
     seriesName: src.seriesName || '',
     title: src.title || '',
@@ -281,7 +303,7 @@ export function buildSourceAiPatch(src: SeriesSource): SourceAiPatch {
     status: src.status || '连载中',
     unit: src.unit || '卷',
     startVol: Math.max(1, Number(src.startVol) || 1),
-    total: Math.max(Number(src.total) || 0, volumes.filter((v) => v.kind === '正卷').length),
+    total: finalTemplateMainTotal,
     note: src.note || '',
     links: normalizeLinkList(src),
     volumes,
@@ -336,7 +358,18 @@ export function mergeSourceAiPatch(
   const nextTitle = pickStr(src.title, rawPatch.title);
   const nextSeriesName = pickStr(src.seriesName, rawPatch.seriesName);
   const nextType = pickStr(src.type, rawPatch.type);
-  const nextStatus = pickStr(src.status, rawPatch.status);
+  const currStatus = (src.status || '').trim();
+  const incStatus = cleanStr(rawPatch.status);
+  let nextStatus = currStatus;
+  if (
+    incStatus &&
+    (!currStatus ||
+      (overwrite && incStatus !== currStatus) ||
+      (currStatus === '连载中' && incStatus === '已完结'))
+  ) {
+    if (incStatus !== currStatus) changedCount += 1;
+    nextStatus = incStatus;
+  }
   const nextUnit = pickStr(src.unit, rawPatch.unit);
   const nextNote = pickStr(src.note, rawPatch.note);
   const nextLinks = pickLinks(normalizeLinkList(src), rawPatch.links);
@@ -441,7 +474,8 @@ export function mergeSourceAiPatch(
     });
   }
 
-  // Recompute totalByKind safely without decreasing existing user totals
+  // Recompute totalByKind safely and honor rawPatch.total when newer/higher
+  const prevMainTotal = Math.max(Number(src.total) || 0, readKindTotal(src, '正卷'));
   const nextTotalByKind: Record<string, number> = { ...(src.totalByKind || {}) };
   VOL_KINDS.forEach((k) => {
     const volCount = kindMap.get(k)?.length || 0;
@@ -450,8 +484,25 @@ export function mergeSourceAiPatch(
       nextTotalByKind[k] = Math.max(prevCount, volCount);
     }
   });
-  const mainCount = nextTotalByKind['正卷'] || 0;
-  const nextTotal = Math.max(Number(src.total) || 0, mainCount);
+  const mainVolCount = kindMap.get('正卷')?.length || 0;
+  let nextTotal = Math.max(prevMainTotal, mainVolCount);
+  let totalBumpedOnly = false;
+  if (rawPatch.total !== undefined && rawPatch.total !== null && rawPatch.total !== '') {
+    const parsedTotal = Math.floor(Number(rawPatch.total));
+    if (Number.isFinite(parsedTotal) && parsedTotal >= 1 && parsedTotal <= 500) {
+      if (parsedTotal > nextTotal) {
+        nextTotal = parsedTotal;
+        totalBumpedOnly = addedVols === 0;
+        changedCount += 1;
+      } else if (overwrite && parsedTotal >= mainVolCount && parsedTotal !== nextTotal) {
+        nextTotal = parsedTotal;
+        changedCount += 1;
+      }
+    }
+  }
+  if (nextTotal > 0 || '正卷' in nextTotalByKind) {
+    nextTotalByKind['正卷'] = nextTotal;
+  }
 
   const next: SeriesSource = {
     ...src,
@@ -471,6 +522,7 @@ export function mergeSourceAiPatch(
   const parts: string[] = [];
   if (updatedVols > 0) parts.push(`补全 ${updatedVols} 卷`);
   if (addedVols > 0) parts.push(`新增 ${addedVols} 卷`);
+  if (totalBumpedOnly) parts.push(`最新总卷数更新至 ${nextTotal}`);
   if (changedCount === 0) {
     return { next, summary: '未检测到可补充的新内容（已填字段已保留）', changedCount: 0 };
   }
@@ -1426,7 +1478,9 @@ export function buildAiPatchPreview(
     pushBasic(diffStrField('作品标题', tpl.title as string, rawPatch.title, overwrite));
     pushBasic(diffStrField('所属系列', tpl.seriesName as string, rawPatch.seriesName, overwrite));
     pushBasic(diffStrField('原作类型', tpl.type as string, rawPatch.type, overwrite));
-    pushBasic(diffStrField('连载状态', tpl.status as string, rawPatch.status, overwrite));
+    const currStatus = cleanStr(tpl.status);
+    const allowStatusUpdate = overwrite || (currStatus === '连载中' && cleanStr(rawPatch.status) === '已完结');
+    pushBasic(diffStrField('连载状态', tpl.status as string, rawPatch.status, allowStatusUpdate));
     pushBasic(diffStrField('计量单位', tpl.unit as string, rawPatch.unit, overwrite));
     if (rawPatch.startVol !== undefined && rawPatch.startVol !== null && rawPatch.startVol !== '') {
       const parsedStart = Math.floor(Number(rawPatch.startVol));
@@ -1456,6 +1510,7 @@ export function buildAiPatchPreview(
     });
 
     const volumes: AiPatchVolumeDiff[] = [];
+    let addedMainVolCount = 0;
     if (Array.isArray(rawPatch.volumes)) {
       const virtualAdded = new Map<string, number>();
       rawPatch.volumes.forEach((entry, rowIdx) => {
@@ -1494,10 +1549,43 @@ export function buildAiPatchPreview(
           if (fields.length > 0) {
             const addedSoFar = (virtualAdded.get(kind) || 0) + 1;
             virtualAdded.set(kind, addedSoFar);
+            if (kind === '正卷') addedMainVolCount += 1;
             volumes.push({ kind, volNo: bucket.length + addedSoFar, isNew: true, fields });
           }
         }
       });
+    }
+
+    const unitLabel = cleanStr(rawPatch.unit) || cleanStr(tpl.unit) || '卷';
+    const currMainTotal = Math.max(0, Math.floor(Number(tpl.total) || 0));
+    const existingMainBucketLen = kindBuckets.get('正卷')?.length || 0;
+    const resultingMainVolCount = existingMainBucketLen + addedMainVolCount;
+    let nextMainTotal = Math.max(currMainTotal, resultingMainVolCount);
+    if (rawPatch.total !== undefined && rawPatch.total !== null && rawPatch.total !== '') {
+      const parsedTotal = Math.floor(Number(rawPatch.total));
+      if (Number.isFinite(parsedTotal) && parsedTotal >= 1 && parsedTotal <= 500) {
+        if (parsedTotal > nextMainTotal) {
+          nextMainTotal = parsedTotal;
+        } else if (overwrite && parsedTotal >= resultingMainVolCount && parsedTotal !== nextMainTotal) {
+          nextMainTotal = parsedTotal;
+        }
+      }
+    }
+    if (nextMainTotal !== currMainTotal) {
+      basicFields.push(
+        currMainTotal > 0
+          ? {
+              label: `总${unitLabel}数`,
+              kind: 'replace',
+              oldValue: `${currMainTotal} ${unitLabel}`,
+              newValue: `${nextMainTotal} ${unitLabel}`,
+            }
+          : {
+              label: `总${unitLabel}数`,
+              kind: 'add',
+              newValue: `${nextMainTotal} ${unitLabel}`,
+            }
+      );
     }
 
     return {

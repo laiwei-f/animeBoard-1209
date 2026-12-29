@@ -774,7 +774,7 @@ function buildSearchQueryFromTemplate(templateData: unknown, fallbackTitle?: str
 
   if (block === 'series_source_patch' || block === 'source') {
     if (type) baseParts.push(type);
-    baseParts.push('各卷 发售日期 标题 简介');
+    baseParts.push('最新卷数 完结状态 各卷 发售日期 标题 简介');
   } else {
     baseParts.push('动画 播出日期 各话标题 分集简介');
     const extraTypes = new Set<string>();
@@ -844,11 +844,12 @@ export async function requestAiPatchCompletion(
     '请根据下面的 JSON 模板与其顶部的 _guide 规则，查询并补全其中空缺的字段。',
     '严格要求：',
     '1. 仅返回补全后的合法 JSON 对象，不要附加任何说明文字。',
-    '2. 不要修改 _block、sourceId、animeId、kind、volNo、epNo。',
+    '2. 不要修改 _block、sourceId、animeId、epNo，以及已有项的 kind 和 volNo。',
     '3. 不确定的日期、标题或简介请保留空字符串 ""，不要编造。',
-    '4. 数组中的每一集、每一卷及每条 OVA/OAD/SP/特别篇的 episodeDetails（epNo 1~count）都必须逐项完整补全，不要偷懒只填第 1 集或省略后续集数；若条目较多，请将每条简介精简为 1~2 句以确保全部填完。',
-    '5. 严禁把剧场版 / 电影（Movie / 剧场版 / 剧场动画）新增到 extraEpisodes（OVA/OAD/SP/特别篇）中，剧场版应作为独立条目处理。',
-    '6. 请根据查询结果客观判断 entryKind 和 totalEp：只有核实作品确实是剧场版 / 院线电影时才将 entryKind 设为 "movie"（不要把 TV / OVA 误改）；totalEp 按实际集数 / 部数填写（单部电影填 1，多部剧场版或 TV 番按实际数填），确认已完结 / 已上映才将 isCompleted 设为 true 并填写 completedYear / completedMonth。',
+    '4. 数组中的每一集、每一卷及每条 OVA/OAD/SP/特别篇的 episodeDetails（epNo 1~count）都必须逐项完整补全，不要偷懒只填第 1 集或省略后续集数；若条目较多，请将每条简介精简为 1 句以确保全部填完。',
+    '5. 若为 series_source_patch（系列原作），请先核实最新已发售总卷数/话数（total）与完结状态（status：连载中/已完结）；若实际已发售正卷数多于模板 volumes 数量，必须更新 total、status 并在 volumes 末尾按连续 volNo 补齐全部新增已发售正卷，不要停在模板原有卷数。',
+    '6. 严禁把剧场版 / 电影（Movie / 剧场版 / 剧场动画）新增到 extraEpisodes（OVA/OAD/SP/特别篇）中，剧场版应作为独立条目处理。',
+    '7. 请根据查询结果客观判断 entryKind 和 totalEp：只有核实作品确实是剧场版 / 院线电影时才将 entryKind 设为 "movie"（不要把 TV / OVA 误改）；totalEp 按实际集数 / 部数填写（单部电影填 1，多部剧场版或 TV 番按实际数填），确认已完结 / 已上映才将 isCompleted 设为 true 并填写 completedYear / completedMonth。',
     '',
     ...(searchContext ? [searchContext] : []),
     templateJson,
