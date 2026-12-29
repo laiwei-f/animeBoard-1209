@@ -215,6 +215,12 @@ function cleanStr(val: unknown): string {
   return typeof val === 'string' ? val.trim() : '';
 }
 
+function cleanScalarStr(val: unknown): string {
+  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+  return '';
+}
+
 function cleanOptionalDate(val: unknown): string {
   const s = cleanStr(val);
   if (!s) return '';
@@ -774,8 +780,8 @@ export function computeAnimeAiPatchMerge(
   applyStr('spinoffAnchorNote', rawPatch.spinoffAnchorNote);
   applyStr('startDate', rawPatch.startDate, cleanFullDate);
   applyStr('regularAirTime', rawPatch.regularAirTime, cleanTimeStr);
-  applyStr('completedYear', rawPatch.completedYear);
-  applyStr('completedMonth', rawPatch.completedMonth);
+  applyStr('completedYear', rawPatch.completedYear, () => cleanScalarStr(rawPatch.completedYear));
+  applyStr('completedMonth', rawPatch.completedMonth, () => cleanScalarStr(rawPatch.completedMonth));
 
   const allowDefaultOverride =
     overwrite ||
@@ -1745,8 +1751,8 @@ export function buildAiPatchPreview(
       newValue: rawPatch.isCompleted ? '已完结' : '连载中',
     });
   }
-  pushBasic(diffStrField('完结年份', tpl.completedYear as string, rawPatch.completedYear, overwrite));
-  pushBasic(diffStrField('完结月份', tpl.completedMonth as string, rawPatch.completedMonth, overwrite));
+  pushBasic(diffStrField('完结年份', tpl.completedYear as string, cleanScalarStr(rawPatch.completedYear), overwrite));
+  pushBasic(diffStrField('完结月份', tpl.completedMonth as string, cleanScalarStr(rawPatch.completedMonth), overwrite));
   pushBasic(diffStrField('首播日期', tpl.startDate as string, rawPatch.startDate, overwrite, cleanFullDate));
   pushBasic(diffStrField('常规更新时刻', tpl.regularAirTime as string, rawPatch.regularAirTime, overwrite, cleanTimeStr));
   if (rawPatch.cycle !== undefined) {

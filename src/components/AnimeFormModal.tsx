@@ -525,7 +525,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
       cycle: Math.max(1, Number(cycle) || 7),
       startEp: Math.max(1, Number(startEp) || 1),
       totalEp: isPureLit ? Math.max(1, litTotalCount) : isCompleted ? Math.max(1, firstSegTotalEp) : computedTotalEp,
-      firstSegWatchedEp: Math.max(0, firstSegWatchedEp),
+      firstSegWatchedEp: Math.min(Math.max(1, firstSegTotalEp), Math.max(0, firstSegWatchedEp)),
       watchedEp: isPureLit ? Math.max(0, litWatchedCount) : totalWatchedSum,
       targetEp: Math.max(1, Number(targetEp) || 1),
       extraEpisodes: isPureLit
@@ -1131,6 +1131,12 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                             min={1}
                             value={firstSegTotalEp}
                             onChange={(e) => setFirstSegTotalEp(Math.max(1, Number(e.target.value) || 1))}
+                            onBlur={() => {
+                              const nextTotal = Math.max(1, Number(firstSegTotalEp) || 1);
+                              if (firstSegWatchedEp > nextTotal) {
+                                setFirstSegWatchedEp(nextTotal);
+                              }
+                            }}
                             className="w-full px-2.5 py-1.5 border border-zinc-200 rounded-lg bg-white font-mono-num"
                           />
                         </label>
@@ -1232,6 +1238,12 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                               min={1}
                               value={firstSegTotalEp}
                               onChange={(e) => setFirstSegTotalEp(Math.max(1, Number(e.target.value) || 1))}
+                              onBlur={() => {
+                                const nextTotal = Math.max(1, Number(firstSegTotalEp) || 1);
+                                if (firstSegWatchedEp > nextTotal) {
+                                  setFirstSegWatchedEp(nextTotal);
+                                }
+                              }}
                               className="w-full px-2.5 py-1.5 border border-zinc-200 rounded-lg bg-white font-mono-num"
                             />
                           </label>
@@ -2673,7 +2685,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
             adaptations,
             seriesSources,
           })}
-          saveHint="已看进度、个人笔记与封面不会被改动。"
+          saveHint="个人笔记与封面不会被改动（核实总集数时，「已看完」或超限的已看集数会同步对齐）。"
           onApplyPatch={(parsed, opts) => {
             const res = computeAnimeAiPatchMerge(
               {
@@ -2722,16 +2734,36 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
             if (p.startDate !== undefined) setStartDate(p.startDate);
             if (p.regularAirTime !== undefined) setRegularAirTime(p.regularAirTime);
             if (p.cycle !== undefined) setCycle(p.cycle);
-            if (p.totalEp !== undefined && (p.isCompleted || isCompleted || knownPartsTotal === 0)) {
+            const canUpdateFirstSegTotal = Boolean(p.isCompleted || isCompleted || knownPartsTotal === 0);
+            if (p.totalEp !== undefined && canUpdateFirstSegTotal) {
               setFirstSegTotalEp(p.totalEp);
+            }
+            const effectiveFirstSegTotal =
+              p.totalEp !== undefined && canUpdateFirstSegTotal
+                ? p.totalEp
+                : isCompleted || knownPartsTotal === 0
+                  ? Math.max(1, Number(firstSegTotalEp) || 12)
+                  : null;
+            let syncedWatchedNote = '';
+            if (effectiveFirstSegTotal !== null) {
+              const shouldSyncCompleted =
+                status === '已看完' &&
+                p.totalEp !== undefined &&
+                firstSegWatchedEp !== effectiveFirstSegTotal;
+              const shouldClampOverflow = firstSegWatchedEp > effectiveFirstSegTotal;
+              if (shouldSyncCompleted || shouldClampOverflow) {
+                setFirstSegWatchedEp(effectiveFirstSegTotal);
+                syncedWatchedNote = `；已看集数已同步为 ${effectiveFirstSegTotal} 集`;
+              }
             }
             if (p.voiceActors !== undefined) setVoiceActors(p.voiceActors);
             if (p.links !== undefined) setLinks(p.links);
             if (p.episodes !== undefined) setPreservedEpisodes(p.episodes);
             if (p.extraEpisodes !== undefined) setExtraEpisodes(p.extraEpisodes);
             if (p.adaptations !== undefined) setAdaptations(p.adaptations);
-            onToast(res.summary);
-            return res.summary;
+            const finalSummary = syncedWatchedNote ? `${res.summary}${syncedWatchedNote}` : res.summary;
+            onToast(finalSummary);
+            return finalSummary;
           }}
         />
       )}
