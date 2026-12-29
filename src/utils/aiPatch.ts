@@ -401,19 +401,53 @@ export function mergeSourceAiPatch(
     kindMap.get(k)!.push(idx);
   });
 
+  // Capture counter-only read progress for kinds that currently have zero volume rows
+  const prevRowCountByKind = new Map<string, number>();
+  const counterReadToSeed = new Map<string, number>();
+  VOL_KINDS.forEach((k) => {
+    const cnt = kindMap.get(k)?.length || 0;
+    prevRowCountByKind.set(k, cnt);
+    if (cnt === 0) {
+      const storedRead =
+        src.watchedByKind && typeof src.watchedByKind === 'object' && k in src.watchedByKind
+          ? Math.max(0, Math.floor(Number(src.watchedByKind[k]) || 0))
+          : k === '正卷'
+          ? Math.max(0, Math.floor(Number(src.watched) || 0))
+          : 0;
+      if (storedRead > 0) counterReadToSeed.set(k, storedRead);
+    }
+  });
+
   let addedVols = 0;
   let updatedVols = 0;
+  const makeBlankVol = (kind: VolKind): VolumeItem => ({
+    id: `vol_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    kind,
+    name: '',
+    date: '',
+    intro: '',
+    links: [],
+    read: false,
+    notes: [],
+  });
 
   if (Array.isArray(rawPatch.volumes)) {
-    rawPatch.volumes.forEach((entry, rowIdx) => {
+    const seenByKind = new Map<string, number>();
+    rawPatch.volumes.forEach((entry) => {
       if (!entry || typeof entry !== 'object') return;
       const ev = entry as Record<string, unknown>;
       const kind: VolKind = VALID_VOL_KINDS.has(cleanStr(ev.kind))
         ? (cleanStr(ev.kind) as VolKind)
         : '正卷';
+      const fallbackIdx = seenByKind.get(kind) || 0;
+      seenByKind.set(kind, fallbackIdx + 1);
       const volNoRaw = Number(ev.volNo);
-      const bucket = kindMap.get(kind) || [];
-      const targetPos = Number.isFinite(volNoRaw) && volNoRaw >= 1 ? Math.floor(volNoRaw) - 1 : rowIdx;
+      if (!kindMap.has(kind)) kindMap.set(kind, []);
+      const bucket = kindMap.get(kind)!;
+      const targetPos =
+        Number.isFinite(volNoRaw) && volNoRaw >= 1
+          ? Math.floor(volNoRaw) - 1
+          : fallbackIdx;
       const incName = cleanStr(ev.name);
       const incDate = cleanOptionalDate(ev.date);
       const incIntro = cleanStr(ev.intro);
@@ -455,24 +489,38 @@ export function mergeSourceAiPatch(
           changedCount += 1;
         }
       } else if (incName || incDate || incIntro || incLinks.length > 0) {
+        // Pad intermediate blank slots when volNo jumps ahead (capped to prevent huge sparse gaps)
+        if (targetPos > bucket.length && targetPos < 300 && targetPos - bucket.length <= 100) {
+          while (bucket.length < targetPos) {
+            const padIdx = existingVols.push(makeBlankVol(kind)) - 1;
+            bucket.push(padIdx);
+          }
+        }
         const newVol: VolumeItem = {
-          id: `vol_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-          kind,
+          ...makeBlankVol(kind),
           name: incName,
           date: incDate,
           intro: incIntro,
           links: incLinks,
-          read: false,
-          notes: [],
         };
         const newIdx = existingVols.push(newVol) - 1;
-        if (!kindMap.has(kind)) kindMap.set(kind, []);
-        kindMap.get(kind)!.push(newIdx);
+        bucket.push(newIdx);
         addedVols += 1;
         changedCount += 1;
       }
     });
   }
+
+  // Restore counter-only read progress onto the first N newly created rows so progress is never reset to 0
+  counterReadToSeed.forEach((readCnt, kind) => {
+    const bucket = kindMap.get(kind);
+    if (!bucket || bucket.length === 0) return;
+    if ((prevRowCountByKind.get(kind) || 0) > 0) return;
+    const limit = Math.min(readCnt, bucket.length);
+    for (let i = 0; i < limit; i++) {
+      existingVols[bucket[i]].read = true;
+    }
+  });
 
   // Recompute totalByKind safely and honor rawPatch.total when newer/higher
   const prevMainTotal = Math.max(Number(src.total) || 0, readKindTotal(src, '正卷'));
@@ -1511,17 +1559,24 @@ export function buildAiPatchPreview(
 
     const volumes: AiPatchVolumeDiff[] = [];
     let addedMainVolCount = 0;
+    let highestTargetMainVolNo = 0;
     if (Array.isArray(rawPatch.volumes)) {
+      const seenByKind = new Map<string, number>();
       const virtualAdded = new Map<string, number>();
-      rawPatch.volumes.forEach((entry, rowIdx) => {
+      rawPatch.volumes.forEach((entry) => {
         if (!entry || typeof entry !== 'object') return;
         const ev = entry as Record<string, unknown>;
         const kind: VolKind = VALID_VOL_KINDS.has(cleanStr(ev.kind))
           ? (cleanStr(ev.kind) as VolKind)
           : '正卷';
+        const fallbackIdx = seenByKind.get(kind) || 0;
+        seenByKind.set(kind, fallbackIdx + 1);
         const bucket = kindBuckets.get(kind) || [];
         const volNoRaw = Number(ev.volNo);
-        const targetPos = Number.isFinite(volNoRaw) && volNoRaw >= 1 ? Math.floor(volNoRaw) - 1 : rowIdx;
+        const targetPos =
+          Number.isFinite(volNoRaw) && volNoRaw >= 1
+            ? Math.floor(volNoRaw) - 1
+            : fallbackIdx;
         const displayVolNo = targetPos + 1;
 
         if (targetPos >= 0 && targetPos < bucket.length) {
@@ -1536,6 +1591,9 @@ export function buildAiPatchPreview(
           push(diffLinksField('链接', cur.links, ev.links, overwrite));
           if (fields.length > 0) {
             volumes.push({ kind, volNo: displayVolNo, isNew: false, fields });
+            if (kind === '正卷') {
+              highestTargetMainVolNo = Math.max(highestTargetMainVolNo, displayVolNo);
+            }
           }
         } else {
           const fields: AiPatchFieldDiff[] = [];
@@ -1549,8 +1607,15 @@ export function buildAiPatchPreview(
           if (fields.length > 0) {
             const addedSoFar = (virtualAdded.get(kind) || 0) + 1;
             virtualAdded.set(kind, addedSoFar);
-            if (kind === '正卷') addedMainVolCount += 1;
-            volumes.push({ kind, volNo: bucket.length + addedSoFar, isNew: true, fields });
+            const shownNo =
+              targetPos >= bucket.length && targetPos < 300 && targetPos - bucket.length <= 100
+                ? displayVolNo
+                : bucket.length + addedSoFar;
+            if (kind === '正卷') {
+              addedMainVolCount += 1;
+              highestTargetMainVolNo = Math.max(highestTargetMainVolNo, shownNo);
+            }
+            volumes.push({ kind, volNo: shownNo, isNew: true, fields });
           }
         }
       });
@@ -1558,15 +1623,26 @@ export function buildAiPatchPreview(
 
     const unitLabel = cleanStr(rawPatch.unit) || cleanStr(tpl.unit) || '卷';
     const currMainTotal = Math.max(0, Math.floor(Number(tpl.total) || 0));
-    const existingMainBucketLen = kindBuckets.get('正卷')?.length || 0;
-    const resultingMainVolCount = existingMainBucketLen + addedMainVolCount;
+    const existingMainBucket = kindBuckets.get('正卷') || [];
+    const nonEmptyExistingMain = existingMainBucket.reduce(
+      (maxNo, v, i) =>
+        v.name?.trim() || v.date?.trim() || v.intro?.trim() || (v.links && v.links.length > 0)
+          ? i + 1
+          : maxNo,
+      0
+    );
+    const resultingMainVolCount = Math.max(
+      existingMainBucket.length + addedMainVolCount,
+      highestTargetMainVolNo
+    );
+    const minShrinkMainTotal = Math.max(nonEmptyExistingMain, highestTargetMainVolNo);
     let nextMainTotal = Math.max(currMainTotal, resultingMainVolCount);
     if (rawPatch.total !== undefined && rawPatch.total !== null && rawPatch.total !== '') {
       const parsedTotal = Math.floor(Number(rawPatch.total));
       if (Number.isFinite(parsedTotal) && parsedTotal >= 1 && parsedTotal <= 500) {
         if (parsedTotal > nextMainTotal) {
           nextMainTotal = parsedTotal;
-        } else if (overwrite && parsedTotal >= resultingMainVolCount && parsedTotal !== nextMainTotal) {
+        } else if (overwrite && parsedTotal >= minShrinkMainTotal && parsedTotal !== nextMainTotal) {
           nextMainTotal = parsedTotal;
         }
       }
