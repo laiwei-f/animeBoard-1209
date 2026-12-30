@@ -488,6 +488,9 @@ export function getVolEntries(src?: SeriesSource | null): VolEntryWithIdx[] {
 }
 
 export function buildRangeTextFromPicked(entries: VolEntryWithIdx[]): string {
+  const firstMain = entries.find((e) => e.kind === '正卷');
+  const mainUnitMatch = firstMain?.label.match(/\d+(?:\.\d+)?\s*([^\d\s]+)$/);
+  const mainUnit = (mainUnitMatch?.[1] || '').trim() || '卷';
   const parts: string[] = [];
   VOL_KINDS.forEach((k) => {
     const nums = entries
@@ -507,7 +510,7 @@ export function buildRangeTextFromPicked(entries: VolEntryWithIdx[]): string {
         j++;
       }
       const seg = i === j ? `${nums[i]}` : `${nums[i]}~${nums[j]}`;
-      parts.push(k === '正卷' ? `第${seg}卷` : `${k}${seg}`);
+      parts.push(k === '正卷' ? `第${seg}${mainUnit}` : `${k}${seg}`);
       i = j + 1;
     }
   });

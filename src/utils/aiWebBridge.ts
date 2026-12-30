@@ -55,7 +55,7 @@ export function normalizeWebAiUrl(raw: string): string {
 export function buildWebAiPrompt(targetTitle: string): string {
   const name = String(targetTitle || '').trim();
   const label = name ? `《${name}》` : '该条目';
-  return `请读取附件 JSON 模板中的 _guide 规则，联网查询并完整补全${label}的空缺字段。若为系列原作，请先核实最新已发售总卷数/话数（total）和完结状态（status）：如实际已发售卷数多于模板 volumes，请一并更新 total、status 并在 volumes 末尾连续补齐全部后续已发售正卷（不要停在模板原有卷数，也不要回复"如需后续请再发"）。数组中的每一卷/每一集都必须逐项填写标题（name/title）、日期（date/airDate）与简洁中文简介（intro），条目较多时每条简介精简为 1 句即可。请优先直接生成并提供可下载的 .json 文件给我，不要在对话里直接输出大段 JSON 代码（若当前平台不支持生成文件附件，再退回仅返回一个合法的 json 代码块）。不要修改 _block、_patchToken、animeId、sourceId、epNo，以及已有项的 kind、volNo。`;
+  return `请读取附件 JSON 模板中的 _guide 规则，联网查询并完整补全${label}的空缺字段。若为系列原作，请先核实最新已发布总数（total）和完结状态（status）：若模板 volumes 尚无已填内容，请按作品实际情况自动选择 unit（"卷" / "话" / "章"），确保 unit、total 与 volumes 严格按同一单位填写，不要混用单行本卷数与连载话数；若实际已发布数量多于模板 volumes，请一并更新 total、status 并在 volumes 末尾连续补齐全部后续正篇条目（不要停在模板原有数量，也不要回复"如需后续请再发"）。数组中的每一条都必须逐项填写标题（name/title）、日期（date/airDate）与简洁中文简介（intro），条目较多时每条简介精简为 1 句即可。请优先直接生成并提供可下载的 .json 文件给我，不要在对话里直接输出大段 JSON 代码（若当前平台不支持生成文件附件，再退回仅返回一个合法的 json 代码块）。不要修改 _block、_patchToken、animeId、sourceId、epNo，以及已有项的 kind、volNo。`;
 }
 
 export async function queueAndOpenWebAiTemplate(params: {

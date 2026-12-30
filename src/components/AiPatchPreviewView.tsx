@@ -53,7 +53,18 @@ const FieldRow: React.FC<{ field: AiPatchFieldDiff; compact?: boolean }> = ({ fi
             </div>
           </div>
         ) : (
-          <span className={field.label === '标题' || field.label === '卷名' ? 'font-medium text-zinc-900 line-clamp-2' : 'line-clamp-3'} title={field.newValue}>
+          <span
+            className={
+              field.label === '标题' ||
+              field.label === '卷名' ||
+              field.label === '话名' ||
+              field.label === '章名' ||
+              field.label === '篇名'
+                ? 'font-medium text-zinc-900 line-clamp-2'
+                : 'line-clamp-3'
+            }
+            title={field.newValue}
+          >
             {field.newValue}
           </span>
         )}
@@ -84,6 +95,12 @@ export const AiPatchPreviewView: React.FC<AiPatchPreviewViewProps> = ({ preview,
     );
   }
 
+  const sourceUnit = (preview.unit || '卷').trim() || '卷';
+  const isChapterSource = sourceUnit === '话' || sourceUnit === '章';
+  const sourceSectionLabel = `原作分${sourceUnit}`;
+  const sourceNewBadge = `新增${sourceUnit}`;
+  const formatVolKind = (kind: string) => (kind === '正卷' && isChapterSource ? '正篇' : kind);
+
   return (
     <div className="rounded-xl border border-zinc-200 bg-zinc-50/50 max-h-[330px] overflow-y-auto p-3 space-y-3">
       {/* Compact summary counts */}
@@ -107,7 +124,7 @@ export const AiPatchPreviewView: React.FC<AiPatchPreviewViewProps> = ({ preview,
         )}
         {preview.volumes.length > 0 && (
           <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200/80 text-[10px] font-medium text-indigo-700">
-            原作分卷 {preview.volumes.length} 卷
+            {sourceSectionLabel} {preview.volumes.length} {sourceUnit}
           </span>
         )}
       </div>
@@ -228,7 +245,7 @@ export const AiPatchPreviewView: React.FC<AiPatchPreviewViewProps> = ({ preview,
           <div className="px-3 py-1.5 bg-indigo-50/60 border-b border-indigo-100 flex items-center gap-1.5">
             <BookOpen className="w-3.5 h-3.5 text-indigo-600" />
             <span className="text-[11px] font-semibold text-indigo-900">
-              原作分卷（{preview.volumes.length} 卷）
+              {sourceSectionLabel}（{preview.volumes.length} {sourceUnit}）
             </span>
           </div>
           <div className="divide-y divide-zinc-100">
@@ -236,14 +253,14 @@ export const AiPatchPreviewView: React.FC<AiPatchPreviewViewProps> = ({ preview,
               <div key={`${v.kind}-${v.volNo}-${idx}`} className="px-3 py-2 space-y-1">
                 <div className="flex items-center gap-1.5">
                   <span className="px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-700 text-[10px] font-medium">
-                    {v.kind}
+                    {formatVolKind(v.kind)}
                   </span>
                   <span className="text-[11px] font-mono-num font-semibold text-zinc-900">
-                    第{v.volNo}卷
+                    第{v.volNo}{sourceUnit}
                   </span>
                   {v.isNew && (
                     <span className="px-1.5 py-0.5 rounded border border-emerald-200 bg-emerald-50 text-emerald-700 text-[10px] font-medium leading-none">
-                      新增卷
+                      {sourceNewBadge}
                     </span>
                   )}
                 </div>

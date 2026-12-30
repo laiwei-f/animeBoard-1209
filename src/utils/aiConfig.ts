@@ -774,7 +774,29 @@ function buildSearchQueryFromTemplate(templateData: unknown, fallbackTitle?: str
 
   if (block === 'series_source_patch' || block === 'source') {
     if (type) baseParts.push(type);
-    baseParts.push('最新卷数 完结状态 各卷 发售日期 标题 简介');
+    const hasPopulatedVols =
+      Array.isArray(obj.volumes) &&
+      obj.volumes.some((v) => {
+        if (!v || typeof v !== 'object') return false;
+        const rec = v as Record<string, unknown>;
+        return (
+          (typeof rec.name === 'string' && rec.name.trim() !== '') ||
+          (typeof rec.date === 'string' && rec.date.trim() !== '') ||
+          (typeof rec.intro === 'string' && rec.intro.trim() !== '')
+        );
+      });
+    const unit = typeof obj.unit === 'string' && obj.unit.trim() ? obj.unit.trim() : '卷';
+    if (!hasPopulatedVols) {
+      if (type === '轻小说' || type === '小说') {
+        baseParts.push('最新卷数 章数 完结状态 发售日期 标题 简介');
+      } else {
+        baseParts.push('最新卷数 话数 完结状态 各卷各话 发售日期 刊载日期 标题 简介');
+      }
+    } else if (unit === '话' || unit === '章') {
+      baseParts.push(`最新${unit}数 完结状态 各${unit} 刊载日期 标题 简介`);
+    } else {
+      baseParts.push(`最新${unit}数 完结状态 各${unit} 发售日期 标题 简介`);
+    }
   } else {
     baseParts.push('动画 播出日期 各话标题 分集简介');
     const extraTypes = new Set<string>();
@@ -825,7 +847,7 @@ export async function requestAiPatchCompletion(
             '【联网搜索辅助参考（来自 Keenable，摘要通常并不完整）】',
             ...lines,
             '',
-            '使用说明：以上搜索摘要仅用于补充最新动态与核对关键日期/名称。请务必结合上述资料【与你自身已有的可靠知识】一起完整填写所有字段（包括正篇及 OVA/OAD/SP/特别篇每集的标题和简介、各卷的标题与发售日）。不要因为某集、某卷或某特典未出现在摘要里就留空！若资料与你的记忆冲突，以资料中更新更准的信息为准；仅当你完全不了解该条目时才留空字符串 ""。',
+            '使用说明：以上搜索摘要仅用于补充最新动态与核对关键日期/名称。请务必结合上述资料【与你自身已有的可靠知识】一起完整填写所有字段（包括正篇及 OVA/OAD/SP/特别篇每集的标题和简介、各卷/各话/各章的标题与发售/刊载日期）。不要因为某集、某卷、某话或某特典未出现在摘要里就留空！若资料与你的记忆冲突，以资料中更新更准的信息为准；仅当你完全不了解该条目时才留空字符串 ""。',
             '',
           ].join('\n');
         } else {
@@ -847,7 +869,7 @@ export async function requestAiPatchCompletion(
     '2. 不要修改 _block、sourceId、animeId、epNo，以及已有项的 kind 和 volNo。',
     '3. 不确定的日期、标题或简介请保留空字符串 ""，不要编造。',
     '4. 数组中的每一集、每一卷及每条 OVA/OAD/SP/特别篇的 episodeDetails（epNo 1~count）都必须逐项完整补全，不要偷懒只填第 1 集或省略后续集数；若条目较多，请将每条简介精简为 1 句以确保全部填完。',
-    '5. 若为 series_source_patch（系列原作），请先核实最新已发售总卷数/话数（total）与完结状态（status：连载中/已完结）；若实际已发售正卷数多于模板 volumes 数量，必须更新 total、status 并在 volumes 末尾按连续 volNo 补齐全部新增已发售正卷，不要停在模板原有卷数。',
+    '5. 若为 series_source_patch（系列原作），请先核实最新已发布总数（total）与完结状态（status：连载中/已完结）。若模板 volumes 尚无已填内容，请根据该作品实际情况自动选择最合适的 unit（"卷" / "话" / "章"：轻小说/实体小说/有单行本的漫画优先选 "卷"，仅连载或按话更新的漫画选 "话"，分章连载的小说选 "章"）；若模板已有已填条目，则沿用模板 unit。无论选择哪一种，unit、total 与 volumes 必须严格按同一单位填写，不要把单行本卷数与连载话数混为一谈，并在 volumes 末尾按连续 volNo 补齐全部新增条目。',
     '6. 严禁把剧场版 / 电影（Movie / 剧场版 / 剧场动画）新增到 extraEpisodes（OVA/OAD/SP/特别篇）中，剧场版应作为独立条目处理。',
     '7. 请根据查询结果客观判断 entryKind 和 totalEp：只有核实作品确实是剧场版 / 院线电影时才将 entryKind 设为 "movie"（不要把 TV / OVA 误改）；totalEp 按实际集数 / 部数填写（单部电影填 1，多部剧场版或 TV 番按实际数填），确认已完结 / 已上映才将 isCompleted 设为 true 并填写 completedYear / completedMonth。',
     '',

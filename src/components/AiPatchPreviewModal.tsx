@@ -86,7 +86,11 @@ const FullFieldRow: React.FC<{ field: AiPatchFieldDiff }> = ({ field }) => (
       ) : (
         <span
           className={
-            field.label === '标题' || field.label === '卷名'
+            field.label === '标题' ||
+            field.label === '卷名' ||
+            field.label === '话名' ||
+            field.label === '章名' ||
+            field.label === '篇名'
               ? 'font-semibold text-zinc-900'
               : 'text-zinc-800'
           }
@@ -129,6 +133,11 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
   if (!open) return null;
 
   const isSource = preview.block === 'series_source_patch';
+  const sourceUnit = (preview.unit || '卷').trim() || '卷';
+  const isChapterSource = sourceUnit === '话' || sourceUnit === '章';
+  const sourceSectionLabel = `原作分${sourceUnit}`;
+  const sourceNewBadge = `新增${sourceUnit}`;
+  const formatVolKind = (kind: string) => (kind === '正卷' && isChapterSource ? '正篇' : kind);
   const showBasic =
     preview.basicFields.length > 0 && (filter.kind === 'all' || filter.kind === 'basic');
   const showEpisodes =
@@ -235,7 +244,9 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
             <span>允许覆盖已有内容</span>
           </label>
           <span className="text-[10px] text-zinc-500">
-            {isSource ? `原作 ${preview.volumes.length} 卷` : `正篇 ${preview.episodes.length} · 特典 ${preview.extras.length}`}
+            {isSource
+              ? `原作 ${preview.volumes.length} ${sourceUnit}`
+              : `正篇 ${preview.episodes.length} · 特典 ${preview.extras.length}`}
           </span>
         </div>
 
@@ -395,10 +406,10 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
                   >
                     <span className="inline-flex items-center gap-1.5 truncate">
                       <BookOpen className="w-3.5 h-3.5 shrink-0 text-indigo-600" />
-                      原作分卷
+                      {sourceSectionLabel}
                     </span>
                     <span className="font-mono-num text-[10px] text-indigo-600 shrink-0">
-                      {preview.volumes.length}卷
+                      {preview.volumes.length}{sourceUnit}
                     </span>
                   </button>
                 )}
@@ -637,7 +648,7 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
                     <div className="flex items-center gap-2 px-0.5">
                       <BookOpen className="w-4 h-4 text-indigo-600" />
                       <h5 className="text-xs font-semibold text-zinc-900">
-                        原作分卷（{preview.volumes.length} 卷）
+                        {sourceSectionLabel}（{preview.volumes.length} {sourceUnit}）
                       </h5>
                     </div>
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
@@ -649,15 +660,15 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
                           <div className="px-3.5 py-2 bg-indigo-50/50 border-b border-indigo-100 flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5">
                               <span className="px-1.5 py-0.5 rounded bg-white border border-indigo-200 text-indigo-700 text-[10px] font-semibold">
-                                {v.kind}
+                                {formatVolKind(v.kind)}
                               </span>
                               <span className="text-xs font-mono-num font-semibold text-indigo-950">
-                                第 {v.volNo} 卷
+                                第 {v.volNo} {sourceUnit}
                               </span>
                             </div>
                             {v.isNew && (
                               <span className="px-1.5 py-0.5 rounded border border-emerald-200 bg-emerald-50 text-emerald-700 text-[10px] font-semibold leading-none">
-                                新增卷
+                                {sourceNewBadge}
                               </span>
                             )}
                           </div>

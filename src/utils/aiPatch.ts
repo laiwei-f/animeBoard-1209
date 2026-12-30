@@ -20,6 +20,7 @@ import {
   normalizeVolumes,
   readKindTotal,
   resolveBestAdaptSource,
+  SOURCE_UNITS,
   VOL_KINDS,
 } from './series';
 
@@ -243,8 +244,118 @@ function cleanTimeStr(val: unknown): string {
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
 
+const VALID_SOURCE_UNITS = new Set<string>(SOURCE_UNITS);
+
+function hasPopulatedSourceVolumes(
+  vols: ReadonlyArray<{
+    name?: string;
+    date?: string;
+    intro?: string;
+    links?: ReadonlyArray<unknown>;
+  }>
+): boolean {
+  return vols.some(
+    (v) =>
+      cleanStr(v.name) !== '' ||
+      cleanStr(v.date) !== '' ||
+      cleanStr(v.intro) !== '' ||
+      (Array.isArray(v.links) && v.links.length > 0)
+  );
+}
+
+function normalizeSourceUnit(raw: unknown): string {
+  const s = cleanStr(raw);
+  if (!s) return '';
+  if (s === '話') return '话';
+  if (s === '冊' || s === '册' || s === '本') return '卷';
+  if (s === '節' || s === '节') return '章';
+  if (s === '回') return '话';
+  return VALID_SOURCE_UNITS.has(s) ? s : '';
+}
+
+const UNIT_SEP = '(?:$|[\\s:：·\\-—.、,，!！?？「『(（[【])';
+const CHAPTER_NAME_RE = new RegExp(
+  `^(?:第\\s*[0-9一二三四五六七八九十百千零〇两]+\\s*[话話回]|第\\s*[0-9一二三四五六七八九十百千零〇两]+\\s*[幕课課局]\\s*${UNIT_SEP}|[0-9一二三四五六七八九十百千零〇两]+\\s*(?:匹目|話目|话目|羽目|夜目|日目|撃目|击目|皿目|曲目|通目)|[0-9一二三四五六七八九十百千零〇两]+\\s*[話话回幕]\\s*${UNIT_SEP}|(?:ch(?:apter)?\\.?\\s*\\d+|ep(?:isode)?\\.?\\s*\\d+|#\\s*\\d+)\\b)`,
+  'i'
+);
+const VOLUME_NAME_RE = new RegExp(
+  `^(?:第\\s*[0-9一二三四五六七八九十百千零〇两]+\\s*[卷冊册]|[0-9一二三四五六七八九十百千零〇两]+\\s*(?:冊目|册目|巻目|卷目)|vol(?:ume)?\\.?\\s*\\d+\\b|v\\.?\\s*\\d+\\s*${UNIT_SEP}|(?:单行本|文库版|完全版|爱藏版)\\s*[0-9一二三四五六七八九十百千零〇两]+\\s*[卷冊册]?)`,
+  'i'
+);
+const SECTION_NAME_RE = /^第\s*[0-9一二三四五六七八九十百千零〇两]+\s*[章节節]/;
+
+function inferSourceUnitFromPatch(rawPatch: Record<string, unknown>): string {
+  const vols = Array.isArray(rawPatch.volumes) ? rawPatch.volumes : [];
+  let chapterHits = 0;
+  let volumeHits = 0;
+  let sectionHits = 0;
+  let mainVolCount = 0;
+
+  vols.forEach((entry) => {
+    if (!entry || typeof entry !== 'object') return;
+    const ev = entry as Record<string, unknown>;
+    const kind = cleanStr(ev.kind);
+    if (!kind || kind === '正卷') mainVolCount += 1;
+    const name = cleanStr(ev.name);
+    if (!name) return;
+    if (CHAPTER_NAME_RE.test(name)) chapterHits += 1;
+    else if (VOLUME_NAME_RE.test(name)) volumeHits += 1;
+    else if (SECTION_NAME_RE.test(name)) sectionHits += 1;
+  });
+
+  if (chapterHits >= 2 && chapterHits > volumeHits * 2 && chapterHits >= sectionHits * 2) {
+    return '话';
+  }
+  if (volumeHits >= 2 && volumeHits > chapterHits * 2 && volumeHits >= sectionHits * 2) {
+    return '卷';
+  }
+  if (sectionHits >= 2 && sectionHits > chapterHits * 2 && sectionHits > volumeHits * 2) {
+    return '章';
+  }
+  if (chapterHits === 1 && volumeHits === 0 && sectionHits === 0) return '话';
+  if (volumeHits === 1 && chapterHits === 0 && sectionHits === 0) return '卷';
+  if (sectionHits === 1 && chapterHits === 0 && volumeHits === 0) return '章';
+
+  const note = cleanStr(rawPatch.note);
+  const parsedTotal = Math.floor(Number(rawPatch.total));
+  const targetNum =
+    Number.isFinite(parsedTotal) && parsedTotal >= 1
+      ? parsedTotal
+      : mainVolCount >= 1
+      ? mainVolCount
+      : 0;
+  if (note && targetNum > 0) {
+    const matchedUnits = new Set<string>();
+    const re = /全\s*(\d+)\s*([卷冊册话話章])/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(note)) !== null) {
+      if (Number(m[1]) === targetNum) {
+        const u = normalizeSourceUnit(m[2]);
+        if (u) matchedUnits.add(u);
+      }
+    }
+    if (matchedUnits.size === 1) {
+      return Array.from(matchedUnits)[0];
+    }
+  }
+
+  return '';
+}
+
+export function resolveSourceUnitFromPatch(
+  rawPatch: Record<string, unknown>,
+  fallbackUnit = '卷'
+): string {
+  const inferred = inferSourceUnitFromPatch(rawPatch);
+  if (inferred) return inferred;
+  const incoming = normalizeSourceUnit(rawPatch.unit);
+  if (incoming) return incoming;
+  return normalizeSourceUnit(fallbackUnit) || '卷';
+}
+
 export function buildSourceAiPatch(src: SeriesSource): SourceAiPatch {
   const normalized = normalizeVolumes(src.volumes);
+  const hasPopulatedVolumes = hasPopulatedSourceVolumes(normalized);
   const byKindCounter: Record<string, number> = {};
   const volumes: SourceAiPatchVolume[] = [];
 
@@ -298,16 +409,20 @@ export function buildSourceAiPatch(src: SeriesSource): SourceAiPatch {
     volumes.filter((v) => v.kind === '正卷').length
   );
 
+  const templateUnit = (src.unit || '卷').trim() || '卷';
+  const unitGuide = hasPopulatedVolumes
+    ? `并保持 unit 与模板 "${templateUnit}" 一致（除非模板明显填错且允许覆盖），不要混用单行本卷数与连载话数`
+    : `请根据该作品实际发行与阅读习惯自动选择最合适的 unit（"卷" / "话" / "章" 等）：轻小说、实体小说或有正式单行本的漫画优先选 "卷"；仅连载、按话更新或无单行本拆分的漫画选 "话"；分章连载的网络小说选 "章"；务必确保 unit、total 与 volumes 列表严格使用同一单位，绝不混用卷数与话数`;
+
   return {
     _block: 'series_source_patch',
-    _guide:
-      '请先联网核实该作品【最新已发售的总卷数/话数（total）】与【最新连载状态（status：连载中 / 已完结）】，再补全此 JSON 的空缺字段并【仅返回合法的 JSON】。规则：1) 不要修改 _block、_patchToken（若有）、sourceId，也不要改动已有卷的 kind 和 volNo；2) 若实际已发售正卷数多于模板 volumes 中的正卷数，必须把 total 更新为最新已发售总数，并在 volumes 末尾按连续 volNo 一次性追加补齐全部后续已发售正卷（严禁停在模板原有卷数，也严禁回复"如需后续卷请再发模板"）；3) volumes 中每一卷都必须逐卷填写 name、date 和 intro，不要只填发售日或省略后续卷（卷数超过 15 卷时请把每卷 intro 精简为 1 句中文以确保全部一次性填完）；4) name 填写该卷官方中文卷名/副标题（若轻小说等原作本身无独立副标题，请填写该卷核心篇章名或主标题，如不确定再留空 ""）；5) date 填写发售日期（支持 YYYY-MM-DD、YYYY-MM 或 YYYY）；6) intro 填写简洁中文剧情简介；7) note 填写作品简介/备注，startVol 为正卷起始卷号（默认1）；8) 不要把另一部独立书名的外传/续作混入当前正卷；links 为 [{"label":"名称","url":"网址"}]；如完全查不到请留空 ""，不要编造。',
+    _guide: `请先联网核实该作品【最新已发布总数（total）】与【最新连载状态（status：连载中 / 已完结）】，再补全此 JSON 的空缺字段并【仅返回合法的 JSON】。规则：1) 不要修改 _block、_patchToken（若有）、sourceId，也不要改动已有项的 kind 和 volNo，${unitGuide}；2) 若实际已发布的正篇条目多于模板 volumes 中的正篇数量，必须把 total 更新为最新已发布总数，并在 volumes 末尾按连续 volNo 一次性追加补齐全部后续已发布条目（严禁停在模板原有数量，也严禁回复"如需后续请再发模板"）；3) volumes 中每一条都必须逐项填写 name、date 和 intro，不要只填日期或省略后续（数量超过 15 条时请把每条 intro 精简为 1 句中文以确保全部一次性填完）；4) name 填写官方中文标题/副标题（若无独立副标题，请填写核心篇章名或主标题，如不确定再留空 ""）；5) date 填写发售日期（若 unit 为「话/章」，填写发布/刊载日期，支持 YYYY-MM-DD、YYYY-MM 或 YYYY）；6) intro 填写简洁中文剧情简介；7) note 填写作品简介/备注，startVol 为起始号（默认1）；8) 不要把另一部独立书名的外传/续作混入当前正篇；links 为 [{"label":"名称","url":"网址"}]；如完全查不到请留空 ""，不要编造。`,
     sourceId: src.id,
     seriesName: src.seriesName || '',
     title: src.title || '',
     type: src.type || '轻小说',
     status: src.status || '连载中',
-    unit: src.unit || '卷',
+    unit: templateUnit,
     startVol: Math.max(1, Number(src.startVol) || 1),
     total: finalTemplateMainTotal,
     note: src.note || '',
@@ -376,7 +491,6 @@ export function mergeSourceAiPatch(
     if (incStatus !== currStatus) changedCount += 1;
     nextStatus = incStatus;
   }
-  const nextUnit = pickStr(src.unit, rawPatch.unit);
   const nextNote = pickStr(src.note, rawPatch.note);
   const nextLinks = pickLinks(normalizeLinkList(src), rawPatch.links);
 
@@ -398,6 +512,19 @@ export function mergeSourceAiPatch(
     links: normalizeLinkList(v),
     notes: Array.isArray(v.notes) ? [...v.notes] : [],
   }));
+  const hasPopulatedExistingVols = hasPopulatedSourceVolumes(existingVols);
+  const currUnit = (src.unit || '').trim();
+  const detectedUnit = resolveSourceUnitFromPatch(rawPatch, currUnit || '卷');
+  const allowUnitUpdate = overwrite || !currUnit || !hasPopulatedExistingVols;
+  let nextUnit = currUnit;
+  let unitChanged = false;
+  if (detectedUnit && allowUnitUpdate && detectedUnit !== currUnit) {
+    nextUnit = detectedUnit;
+    unitChanged = true;
+    changedCount += 1;
+  } else if (!nextUnit) {
+    nextUnit = detectedUnit || '卷';
+  }
 
   // Index existing volumes by kind -> 1-based volNo position inside existingVols
   const kindMap = new Map<string, number[]>();
@@ -548,8 +675,15 @@ export function mergeSourceAiPatch(
         nextTotal = parsedTotal;
         totalBumpedOnly = addedVols === 0;
         changedCount += 1;
-      } else if (overwrite && parsedTotal >= mainVolCount && parsedTotal !== nextTotal) {
+      } else if (
+        (overwrite || (unitChanged && !hasPopulatedExistingVols)) &&
+        parsedTotal >= mainVolCount &&
+        parsedTotal !== nextTotal
+      ) {
         nextTotal = parsedTotal;
+        if (unitChanged && !hasPopulatedExistingVols && addedVols === 0) {
+          totalBumpedOnly = true;
+        }
         changedCount += 1;
       }
     }
@@ -573,10 +707,11 @@ export function mergeSourceAiPatch(
     volumes: existingVols,
   };
 
+  const summaryUnit = (nextUnit || '卷').trim() || '卷';
   const parts: string[] = [];
-  if (updatedVols > 0) parts.push(`补全 ${updatedVols} 卷`);
-  if (addedVols > 0) parts.push(`新增 ${addedVols} 卷`);
-  if (totalBumpedOnly) parts.push(`最新总卷数更新至 ${nextTotal}`);
+  if (updatedVols > 0) parts.push(`补全 ${updatedVols} ${summaryUnit}`);
+  if (addedVols > 0) parts.push(`新增 ${addedVols} ${summaryUnit}`);
+  if (totalBumpedOnly) parts.push(`最新总${summaryUnit}数更新至 ${nextTotal}`);
   if (changedCount === 0) {
     return { next, summary: '未检测到可补充的新内容（已填字段已保留）', changedCount: 0 };
   }
@@ -1444,6 +1579,7 @@ export interface AiPatchPreview {
   extras: AiPatchExtraDiff[];
   extraDetailCount: number;
   volumes: AiPatchVolumeDiff[];
+  unit?: string;
   skippedDetailCount?: number;
   skippedEpCount?: number;
   skippedVolCount?: number;
@@ -1566,19 +1702,32 @@ export function buildAiPatchPreview(
     const currStatus = cleanStr(tpl.status);
     const allowStatusUpdate = overwrite || (currStatus === '连载中' && cleanStr(rawPatch.status) === '已完结');
     pushBasic(diffStrField('连载状态', tpl.status as string, rawPatch.status, allowStatusUpdate));
-    pushBasic(diffStrField('计量单位', tpl.unit as string, rawPatch.unit, overwrite));
+    const tplVols = Array.isArray(tpl.volumes) ? (tpl.volumes as SourceAiPatchVolume[]) : [];
+    const hasPopulatedExistingVols = hasPopulatedSourceVolumes(tplVols);
+    const currUnit = cleanStr(tpl.unit);
+    const detectedUnit = resolveSourceUnitFromPatch(rawPatch, currUnit || '卷');
+    const allowUnitUpdate = overwrite || !currUnit || !hasPopulatedExistingVols;
+    const unitChanged = Boolean(detectedUnit && allowUnitUpdate && detectedUnit !== currUnit);
+    const unitLabel = (allowUnitUpdate && detectedUnit ? detectedUnit : currUnit) || detectedUnit || '卷';
+    const currUnitLabel = currUnit || unitLabel;
+    const isChapterUnit = unitLabel === '话' || unitLabel === '章';
+    const volNameLabel = `${unitLabel}名`;
+    const volDateLabel = isChapterUnit ? '发布日' : '发售日';
+    const startUnitLabel = `起始${unitLabel}号`;
+
+    pushBasic(diffStrField('计量单位', currUnit, allowUnitUpdate ? detectedUnit : rawPatch.unit, allowUnitUpdate));
     if (rawPatch.startVol !== undefined && rawPatch.startVol !== null && rawPatch.startVol !== '') {
       const parsedStart = Math.floor(Number(rawPatch.startVol));
       const currStart = Math.max(1, Math.floor(Number(tpl.startVol) || 1));
       if (Number.isFinite(parsedStart) && parsedStart >= 1) {
         if (currStart === 1 && parsedStart > 1) {
-          basicFields.push({ label: '起始卷号', kind: 'add', newValue: `第 ${parsedStart} 卷` });
+          basicFields.push({ label: startUnitLabel, kind: 'add', newValue: `第 ${parsedStart} ${unitLabel}` });
         } else if (overwrite && parsedStart !== currStart) {
           basicFields.push({
-            label: '起始卷号',
+            label: startUnitLabel,
             kind: 'replace',
-            oldValue: `第 ${currStart} 卷`,
-            newValue: `第 ${parsedStart} 卷`,
+            oldValue: `第 ${currStart} ${currUnitLabel}`,
+            newValue: `第 ${parsedStart} ${unitLabel}`,
           });
         }
       }
@@ -1586,7 +1735,6 @@ export function buildAiPatchPreview(
     pushBasic(diffStrField('作品简介', tpl.note as string, rawPatch.note, overwrite));
     pushBasic(diffLinksField('相关链接', tpl.links as LinkItem[], rawPatch.links, overwrite));
 
-    const tplVols = Array.isArray(tpl.volumes) ? (tpl.volumes as SourceAiPatchVolume[]) : [];
     const kindBuckets = new Map<string, SourceAiPatchVolume[]>();
     tplVols.forEach((v) => {
       const k = VALID_VOL_KINDS.has(v.kind) ? v.kind : '正卷';
@@ -1622,8 +1770,8 @@ export function buildAiPatchPreview(
           const push = (d: AiPatchFieldDiff | null) => {
             if (d) fields.push(d);
           };
-          push(diffStrField('卷名', cur.name, ev.name, overwrite));
-          push(diffStrField('发售日', cur.date, ev.date, overwrite, cleanOptionalDate));
+          push(diffStrField(volNameLabel, cur.name, ev.name, overwrite));
+          push(diffStrField(volDateLabel, cur.date, ev.date, overwrite, cleanOptionalDate));
           push(diffStrField('简介', cur.intro, ev.intro, overwrite));
           push(diffLinksField('链接', cur.links, ev.links, overwrite));
           if (fields.length > 0) {
@@ -1637,8 +1785,8 @@ export function buildAiPatchPreview(
           const push = (d: AiPatchFieldDiff | null) => {
             if (d) fields.push(d);
           };
-          push(diffStrField('卷名', '', ev.name, true));
-          push(diffStrField('发售日', '', ev.date, true, cleanOptionalDate));
+          push(diffStrField(volNameLabel, '', ev.name, true));
+          push(diffStrField(volDateLabel, '', ev.date, true, cleanOptionalDate));
           push(diffStrField('简介', '', ev.intro, true));
           push(diffLinksField('链接', [], ev.links, true));
           if (fields.length > 0) {
@@ -1658,7 +1806,6 @@ export function buildAiPatchPreview(
       });
     }
 
-    const unitLabel = cleanStr(rawPatch.unit) || cleanStr(tpl.unit) || '卷';
     const currMainTotal = Math.max(0, Math.floor(Number(tpl.total) || 0));
     const existingMainBucket = kindBuckets.get('正卷') || [];
     const nonEmptyExistingMain = existingMainBucket.reduce(
@@ -1668,18 +1815,27 @@ export function buildAiPatchPreview(
           : maxNo,
       0
     );
+    const effectiveExistingMainCount =
+      unitChanged && !hasPopulatedExistingVols ? nonEmptyExistingMain : existingMainBucket.length;
     const resultingMainVolCount = Math.max(
-      existingMainBucket.length + addedMainVolCount,
+      effectiveExistingMainCount + addedMainVolCount,
       highestTargetMainVolNo
     );
     const minShrinkMainTotal = Math.max(nonEmptyExistingMain, highestTargetMainVolNo);
-    let nextMainTotal = Math.max(currMainTotal, resultingMainVolCount);
+    let nextMainTotal =
+      unitChanged && !hasPopulatedExistingVols
+        ? Math.max(minShrinkMainTotal, addedMainVolCount)
+        : Math.max(currMainTotal, resultingMainVolCount);
     if (rawPatch.total !== undefined && rawPatch.total !== null && rawPatch.total !== '') {
       const parsedTotal = Math.floor(Number(rawPatch.total));
       if (Number.isFinite(parsedTotal) && parsedTotal >= 1 && parsedTotal <= 500) {
         if (parsedTotal > nextMainTotal) {
           nextMainTotal = parsedTotal;
-        } else if (overwrite && parsedTotal >= minShrinkMainTotal && parsedTotal !== nextMainTotal) {
+        } else if (
+          (overwrite || (unitChanged && !hasPopulatedExistingVols)) &&
+          parsedTotal >= minShrinkMainTotal &&
+          parsedTotal !== nextMainTotal
+        ) {
           nextMainTotal = parsedTotal;
         }
       }
@@ -1690,7 +1846,7 @@ export function buildAiPatchPreview(
           ? {
               label: `总${unitLabel}数`,
               kind: 'replace',
-              oldValue: `${currMainTotal} ${unitLabel}`,
+              oldValue: `${currMainTotal} ${currUnitLabel}`,
               newValue: `${nextMainTotal} ${unitLabel}`,
             }
           : {
@@ -1709,6 +1865,7 @@ export function buildAiPatchPreview(
       extras: [],
       extraDetailCount: 0,
       volumes,
+      unit: unitLabel,
     };
   }
 

@@ -130,9 +130,9 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
               type="button"
               onClick={handleSyncFromTotal}
               className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] bg-white border border-zinc-200 rounded hover:bg-zinc-100 text-zinc-700"
-              title="按正卷总数自动补全正卷目录行"
+              title={`按正篇总${unit || '卷'}数自动补全目录行`}
             >
-              <RefreshCw className="w-3 h-3" /> 按正卷数同步(
+              <RefreshCw className="w-3 h-3" /> 按总{unit || '卷'}数同步(
               {baseStartVol > 1 ? `${baseStartVol}~${baseStartVol + totalCount - 1}` : totalCount})
             </button>
           )}
@@ -220,7 +220,7 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
                       type="text"
                       value={v.name}
                       onChange={(e) => updateAt(idx, { name: e.target.value })}
-                      placeholder="卷/话标题（可选）"
+                      placeholder={`${unit || '卷'}标题（可选）`}
                       className="flex-1 min-w-[120px] px-2 py-1 text-xs border border-zinc-200 rounded focus:outline-none focus:border-zinc-400"
                     />
                     <div className="relative inline-flex items-center">
@@ -232,7 +232,11 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
                           const norm = normalizePartialDate(v.date);
                           if (norm !== v.date) updateAt(idx, { date: norm });
                         }}
-                        placeholder="发售时间 如2024 / 2024-05"
+                        placeholder={
+                          unit === '话' || unit === '章'
+                            ? '发布时间 如2024 / 2024-05'
+                            : '发售时间 如2024 / 2024-05'
+                        }
                         title="支持只填年份（2024）、年月（2024-05）或完整日期（2024-05-12）"
                         className="w-44 pl-2 pr-7 py-1 text-xs border border-zinc-200 rounded font-mono-num focus:outline-none focus:border-zinc-400"
                       />
@@ -249,7 +253,7 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
                           }}
                           className="absolute inset-0 opacity-0 cursor-pointer"
                           tabIndex={-1}
-                          aria-label="选择完整发售日期"
+                          aria-label={unit === '话' || unit === '章' ? '选择完整发布日期' : '选择完整发售日期'}
                         />
                       </span>
                     </div>
@@ -267,13 +271,13 @@ export const VolumeEditor: React.FC<VolumeEditorProps> = ({
                     type="text"
                     value={v.intro}
                     onChange={(e) => updateAt(idx, { intro: e.target.value })}
-                    placeholder="简介 / 本卷梗概（可选）"
+                    placeholder={`简介 / 本${unit || '卷'}梗概（可选）`}
                     className="w-full px-2 py-1 text-xs border border-zinc-200 rounded focus:outline-none focus:border-zinc-400"
                   />
 
                   <LinkListEditor
                     links={v.links}
-                    title="本卷阅读地址"
+                    title={`本${unit || '卷'}阅读地址`}
                     onChange={(links) => updateAt(idx, { links })}
                   />
                 </div>
