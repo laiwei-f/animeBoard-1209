@@ -30,6 +30,7 @@ import type { AnimeFormInitialPreset } from './components/AnimeFormModal';
 import type { AsmrLoopMode } from './components/AsmrMiniPlayer';
 import { GridCardView } from './components/GridCardView';
 import { InspectorPanel, type InspectorTab } from './components/InspectorPanel';
+import { NebulaEntryButton } from './components/NebulaEntryButton';
 import { Sidebar } from './components/Sidebar';
 import { ConfirmDialog, WipeConfirmModal } from './components/WipeConfirmModal';
 
@@ -53,6 +54,9 @@ const CalendarModal = React.lazy(() =>
 );
 const LocalOpenSettingsModal = React.lazy(() =>
   import('./components/LocalOpenSettingsModal').then((m) => ({ default: m.LocalOpenSettingsModal }))
+);
+const NebulaGalaxyView = React.lazy(() =>
+  import('./components/NebulaGalaxyView').then((m) => ({ default: m.NebulaGalaxyView }))
 );
 const PureMangaView = React.lazy(() =>
   import('./components/PureMangaView').then((m) => ({ default: m.PureMangaView }))
@@ -370,6 +374,8 @@ export default function App() {
     editSourceId: string | null;
   }>({ open: false, seriesScope: null, editSourceId: null });
   const [calendarOpen, setCalendarOpen] = useState(false);
+  const [nebulaOpen, setNebulaOpen] = useState(false);
+  const nebulaEnteredFsRef = useRef(false);
   const [isAppFullscreen, setIsAppFullscreen] = useState(false);
   const [localSettingsOpen, setLocalSettingsOpen] = useState(false);
   const [cacheCleanOpen, setCacheCleanOpen] = useState(false);
@@ -2337,6 +2343,60 @@ export default function App() {
     setMobileSidebarOpen(false);
     setCalendarOpen(true);
   }, []);
+  const handleOpenNebula = useCallback(() => {
+    setNebulaOpen(true);
+    const invoke = getTauriInvoke();
+    if (invoke) {
+      invoke('cmd_is_fullscreen')
+        .then((already) => {
+          if (!already) {
+            nebulaEnteredFsRef.current = true;
+            return invoke('cmd_toggle_fullscreen').then((next) => setIsAppFullscreen(Boolean(next)));
+          }
+          nebulaEnteredFsRef.current = false;
+          return undefined;
+        })
+        .catch(() => {
+          nebulaEnteredFsRef.current = false;
+        });
+      return;
+    }
+    if (!document.fullscreenElement) {
+      nebulaEnteredFsRef.current = true;
+      document.documentElement
+        .requestFullscreen?.()
+        .then(() => setIsAppFullscreen(true))
+        .catch(() => {
+          nebulaEnteredFsRef.current = false;
+        });
+    } else {
+      nebulaEnteredFsRef.current = false;
+    }
+  }, []);
+  const handleMobileOpenNebula = useCallback(() => {
+    setMobileSidebarOpen(false);
+    handleOpenNebula();
+  }, [handleOpenNebula]);
+  const handleCloseNebula = useCallback(() => {
+    setNebulaOpen(false);
+    if (!nebulaEnteredFsRef.current) return;
+    nebulaEnteredFsRef.current = false;
+    const invoke = getTauriInvoke();
+    if (invoke) {
+      invoke('cmd_is_fullscreen')
+        .then((isFs) => {
+          if (isFs) {
+            return invoke('cmd_toggle_fullscreen').then((next) => setIsAppFullscreen(Boolean(next)));
+          }
+          return undefined;
+        })
+        .catch(() => undefined);
+      return;
+    }
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => undefined);
+    }
+  }, []);
   const handleOpenSourceManager = useCallback(
     () => setSourceEditorState({ open: true, seriesScope: null, editSourceId: null }),
     []
@@ -2479,6 +2539,8 @@ export default function App() {
             onSelectAsmr={handleSelectAsmrView}
             onOpenShelf={handleOpenShelf}
             onOpenCalendar={handleOpenCalendar}
+            onOpenNebula={handleOpenNebula}
+            nebulaSeriesCount={allSeriesNames.length}
             onOpenSourceManager={handleOpenSourceManager}
             onOpenLocalSettings={handleOpenLocalSettings}
             onOpenCacheClean={handleOpenCacheClean}
@@ -2526,6 +2588,8 @@ export default function App() {
               onSelectAsmr={handleMobileSelectAsmrView}
               onOpenShelf={handleMobileOpenShelf}
               onOpenCalendar={handleMobileOpenCalendar}
+              onOpenNebula={handleMobileOpenNebula}
+              nebulaSeriesCount={allSeriesNames.length}
               onOpenSourceManager={handleMobileOpenSourceManager}
               onOpenLocalSettings={handleMobileOpenLocalSettings}
               onOpenCacheClean={handleMobileOpenCacheClean}
@@ -2703,6 +2767,13 @@ export default function App() {
                   );
                 })}
               </div>
+
+              <NebulaEntryButton
+                variant="compact"
+                animeCount={enrichedAll.length}
+                seriesCount={allSeriesNames.length}
+                onClick={handleOpenNebula}
+              />
 
               {viewMode !== 'manga' && viewMode !== 'asmr' && (
                 <>
@@ -3596,6 +3667,38 @@ export default function App() {
             })
           }
           onToast={showToast}
+        />
+      )}
+
+      {nebulaOpen && (
+        <NebulaGalaxyView
+          open={true}
+          items={enrichedAll}
+          initialSelectedId={selectedItem?.id || ''}
+          isAppFullscreen={isAppFullscreen}
+          onToggleFullscreen={() => {
+            nebulaEnteredFsRef.current = false;
+            void toggleAppFullscreen();
+          }}
+          onClose={handleCloseNebula}
+          onSelectAnime={handleSelectAnimeOnly}
+          onOpenDetail={handleSelectAndOpenDetail}
+          onEdit={handleEditAnime}
+          onPlusMain={handlePlusMain}
+          onPlusLit={handlePlusLit}
+          onLocateInBoard={handleLocateAnimeInBoard}
+          suspendEscape={Boolean(
+            formPreset ||
+              shelfOpen ||
+              sourceEditorState.open ||
+              calendarOpen ||
+              localSettingsOpen ||
+              cacheCleanOpen ||
+              wipeOpen ||
+              pendingDeleteItem ||
+              pendingResetDemo ||
+              importCandidate
+          )}
         />
       )}
       </Suspense>

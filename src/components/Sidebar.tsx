@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import type { EntryKindFilter, FilterStatus, ViewMode } from '../types';
 import { getTauriInvoke } from '../utils/links';
+import { NebulaEntryButton } from './NebulaEntryButton';
 import { SeriesHierarchyIcon } from './SeriesHierarchyIcon';
 
 interface SidebarProps {
@@ -65,6 +66,8 @@ interface SidebarProps {
   onClearYears: () => void;
   onOpenShelf: () => void;
   onOpenCalendar: () => void;
+  onOpenNebula: () => void;
+  nebulaSeriesCount?: number;
   onSelectPureManga: () => void;
   onSelectAsmr: () => void;
   onOpenSourceManager: () => void;
@@ -103,6 +106,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onClearYears,
   onOpenShelf,
   onOpenCalendar,
+  onOpenNebula,
+  nebulaSeriesCount,
   onSelectPureManga,
   onSelectAsmr,
   onOpenSourceManager,
@@ -207,6 +212,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       </div>
 
       <div className="flex-1 overflow-y-auto px-3.5 py-4 space-y-5">
+        {/* Creative Fullscreen Galaxy Nebula Portal */}
+        <NebulaEntryButton
+          animeCount={stats.all}
+          seriesCount={nebulaSeriesCount ?? stats.seriesCount}
+          onClick={onOpenNebula}
+        />
+
         {/* Primary Navigation */}
         <nav className="space-y-1">
           <div
