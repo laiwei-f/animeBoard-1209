@@ -83,16 +83,6 @@ interface GalaxyLayout {
   maxYear: number;
 }
 
-interface BgStar {
-  x: number;
-  y: number;
-  r: number;
-  alpha: number;
-  color: string;
-  twinkle: boolean;
-  phase: number;
-}
-
 const STATUS_META: Record<
   string,
   { color: string; glow: string; label: string; glyph: string }
@@ -585,40 +575,6 @@ function createNebulaBackdropCache(): HTMLCanvasElement {
   return canvas;
 }
 
-function createBgStars(): BgStar[] {
-  const rand = mulberry32(99123);
-  const palette = ['#f8fafc', '#e0f2fe', '#fef3c7', '#e2e8f0', '#c7d2fe'];
-  const stars: BgStar[] = [];
-  for (let i = 0; i < 680; i++) {
-    const isSpiral = rand() < 0.65;
-    let x = 0;
-    let y = 0;
-    if (isSpiral) {
-      const arm = Math.floor(rand() * 4);
-      const u = Math.pow(rand(), 0.68);
-      const r = 40 + u * 1450;
-      const twist = r * 0.00295;
-      const scatter = (rand() - 0.5) * (0.65 + u * 0.6);
-      const ang = (arm / 4) * Math.PI * 2 + twist + scatter;
-      x = Math.cos(ang) * r;
-      y = Math.sin(ang) * r * 0.84;
-    } else {
-      x = (rand() - 0.5) * 3400;
-      y = (rand() - 0.5) * 2800;
-    }
-    stars.push({
-      x,
-      y,
-      r: rand() < 0.9 ? 0.6 + rand() * 0.9 : 1.5 + rand() * 1.1,
-      alpha: 0.16 + rand() * 0.55,
-      color: palette[Math.floor(rand() * palette.length)],
-      twinkle: rand() < 0.22,
-      phase: rand() * Math.PI * 2,
-    });
-  }
-  return stars;
-}
-
 export const NebulaGalaxyView: React.FC<NebulaGalaxyViewProps> = ({
   open,
   items,
@@ -637,7 +593,6 @@ export const NebulaGalaxyView: React.FC<NebulaGalaxyViewProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapRef = useRef<HTMLCanvasElement | null>(null);
   const nebulaCacheRef = useRef<HTMLCanvasElement | null>(null);
-  const bgStarsRef = useRef<BgStar[] | null>(null);
 
   const [colorMode, setColorMode] = useState<ColorMode>('status');
   const [labelMode, setLabelMode] = useState<LabelMode>('auto');
@@ -820,9 +775,6 @@ export const NebulaGalaxyView: React.FC<NebulaGalaxyViewProps> = ({
     if (!nebulaCacheRef.current) {
       nebulaCacheRef.current = createNebulaBackdropCache();
     }
-    if (!bgStarsRef.current) {
-      bgStarsRef.current = createBgStars();
-    }
     const fit = computeFitZoom();
     if (reducedMotionRef.current) {
       camRef.current = { x: 0, y: 0, zoom: fit, tx: 0, ty: 0, tzoom: fit, driftAngle: 0 };
@@ -982,32 +934,6 @@ export const NebulaGalaxyView: React.FC<NebulaGalaxyViewProps> = ({
         ctx.restore();
       }
 
-      // 3. Background field stars (subtle parallax)
-      const bgStars = bgStarsRef.current;
-      if (bgStars) {
-        const parallax = 0.25 + Math.min(0.45, cam.zoom * 0.14);
-        const pCos = Math.cos(cam.driftAngle * 0.35);
-        const pSin = Math.sin(cam.driftAngle * 0.35);
-        for (let i = 0; i < bgStars.length; i++) {
-          const s = bgStars[i];
-          const rx = s.x * pCos - s.y * pSin;
-          const ry = s.x * pSin + s.y * pCos;
-          const sx = cxScreen + (rx - cam.x * parallax) * (0.45 + cam.zoom * 0.32);
-          const sy = cyScreen + (ry - cam.y * parallax) * (0.45 + cam.zoom * 0.32);
-          if (sx < -6 || sx > vw + 6 || sy < -6 || sy > vh + 6) continue;
-          const twinkleFactor =
-            s.twinkle && !reducedMotionRef.current && autoDriftRef.current
-              ? 0.62 + 0.38 * Math.sin(tSec * 1.45 + s.phase)
-              : 1;
-          ctx.globalAlpha = s.alpha * twinkleFactor;
-          ctx.fillStyle = s.color;
-          ctx.beginPath();
-          ctx.arc(sx, sy, s.r, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.globalAlpha = 1;
-      }
-
       const curLayout = layoutRef.current;
       const activeHover = hoveredRef.current;
       const activeSel = selectedRef.current;
@@ -1021,7 +947,7 @@ export const NebulaGalaxyView: React.FC<NebulaGalaxyViewProps> = ({
       const curColorMode = colorModeRef.current;
       const curLabelMode = labelModeRef.current;
 
-      // 4. Series galaxy halos (delicate nebula pockets around multi-entry clusters)
+      // 3. Series galaxy halos (delicate nebula pockets around multi-entry clusters)
       for (let i = 0; i < curLayout.clusters.length; i++) {
         const c = curLayout.clusters[i];
         const [sx, sy] = worldToScreen(c.cx, c.cy);
@@ -1054,7 +980,7 @@ export const NebulaGalaxyView: React.FC<NebulaGalaxyViewProps> = ({
         ctx.restore();
       }
 
-      // 5. Constellation edges
+      // 4. Constellation edges
       if (showEdgesRef.current) {
         for (let i = 0; i < curLayout.edges.length; i++) {
           const e = curLayout.edges[i];
@@ -1097,7 +1023,7 @@ export const NebulaGalaxyView: React.FC<NebulaGalaxyViewProps> = ({
         }
       }
 
-      // 6. Stars & hit-test projection array
+      // 5. Stars & hit-test projection array
       const projected: Array<{ id: string; sx: number; sy: number; r: number }> = [];
       const labelsToDraw: Array<{
         text: string;
@@ -1260,7 +1186,7 @@ export const NebulaGalaxyView: React.FC<NebulaGalaxyViewProps> = ({
 
       screenNodesRef.current = projected;
 
-      // 7. Target reticle ping when flying to a searched star
+      // 6. Target reticle ping when flying to a searched star
       if (pulseRef.current) {
         const elapsed = (now - pulseRef.current.startMs) / 1000;
         const targetNode = curLayout.nodeMap.get(pulseRef.current.id);
@@ -1278,7 +1204,7 @@ export const NebulaGalaxyView: React.FC<NebulaGalaxyViewProps> = ({
         }
       }
 
-      // 8. Crisp collision-avoided star labels
+      // 7. Crisp collision-avoided star labels
       if (labelsToDraw.length > 0 && curLabelMode !== 'off') {
         labelsToDraw.sort((a, b) => b.priority - a.priority);
         const placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
@@ -1328,7 +1254,7 @@ export const NebulaGalaxyView: React.FC<NebulaGalaxyViewProps> = ({
         }
       }
 
-      // 9. Observatory Minimap (bottom-right)
+      // 8. Observatory Minimap (bottom-right)
       const mm = minimapRef.current;
       if (mm) {
         const mctx = mm.getContext('2d');
