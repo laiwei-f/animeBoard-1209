@@ -898,6 +898,10 @@ export function computeAnimeAiPatchMerge(
       ...ep,
       links: normalizeLinkList(ep),
       notes: Array.isArray(ep.notes) ? [...ep.notes] : [],
+      ...(Array.isArray(ep.marks) && ep.marks.length > 0 ? { marks: [...ep.marks] } : {}),
+      ...(Array.isArray(ep.markPoints) && ep.markPoints.length > 0
+        ? { markPoints: ep.markPoints.map((p) => ({ ...p })) }
+        : {}),
     }));
     const epIndex = new Map<number, number>();
     nextEps.forEach((ep, i) => epIndex.set(ep.epNo, i));
@@ -1081,7 +1085,18 @@ export function computeAnimeAiPatchMerge(
   let extraDetailUpdated = 0;
   if (Array.isArray(rawPatch.extraEpisodes)) {
     const nextExtras = (curr.extraEpisodes || []).map((ex) => {
-      const clonedDetails: Record<number, { title: string; intro: string; links: LinkItem[]; notes: string[] }> = {};
+      const clonedDetails: Record<
+        number,
+        {
+          title: string;
+          intro: string;
+          links: LinkItem[];
+          notes: string[];
+          marks?: Array<'key' | 'favorite'>;
+          markNote?: string;
+          markPoints?: Array<{ id: string; kind: 'key' | 'favorite'; time: string; desc: string }>;
+        }
+      > = {};
       if (ex.episodeDetails && typeof ex.episodeDetails === 'object') {
         Object.entries(ex.episodeDetails).forEach(([k, v]) => {
           const num = Number(k);
@@ -1091,6 +1106,11 @@ export function computeAnimeAiPatchMerge(
             intro: typeof v.intro === 'string' ? v.intro : '',
             links: normalizeLinkList(v),
             notes: Array.isArray(v.notes) ? [...v.notes] : [],
+            ...(Array.isArray(v.marks) && v.marks.length > 0 ? { marks: [...v.marks] } : {}),
+            ...(typeof v.markNote === 'string' && v.markNote.trim() ? { markNote: v.markNote } : {}),
+            ...(Array.isArray(v.markPoints) && v.markPoints.length > 0
+              ? { markPoints: v.markPoints.map((p) => ({ ...p })) }
+              : {}),
           };
         });
       }
@@ -1105,7 +1125,18 @@ export function computeAnimeAiPatchMerge(
     });
 
     const mergeExtraDetailsInto = (
-      detailsObj: Record<number, { title: string; intro: string; links: LinkItem[]; notes: string[] }>,
+      detailsObj: Record<
+        number,
+        {
+          title: string;
+          intro: string;
+          links: LinkItem[];
+          notes: string[];
+          marks?: Array<'key' | 'favorite'>;
+          markNote?: string;
+          markPoints?: Array<{ id: string; kind: 'key' | 'favorite'; time: string; desc: string }>;
+        }
+      >,
       rawDetails: unknown,
       isNewExtra: boolean
     ): boolean => {

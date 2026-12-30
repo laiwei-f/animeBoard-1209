@@ -8,9 +8,12 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   ExternalLink,
   Film,
+  Flag,
   GitBranch,
+  Heart,
   Info,
   Link2,
   LocateFixed,
@@ -23,7 +26,16 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { EnrichedAnime, EpisodeInfo, ExtraEpisodeDetail, LinkItem, OpenerConfig, SeriesSource } from '../types';
+import type {
+  EnrichedAnime,
+  EpisodeInfo,
+  EpisodeMarkKind,
+  EpisodeMarkPoint,
+  ExtraEpisodeDetail,
+  LinkItem,
+  OpenerConfig,
+  SeriesSource,
+} from '../types';
 import { formatDate, formatHM, isFullDateStr } from '../utils/date';
 import { isLocalPath, openExternalOrLocalLink } from '../utils/links';
 import {
@@ -114,6 +126,9 @@ interface EpHoverPreview {
   isAired: boolean;
   title: string;
   intro: string;
+  marks?: EpisodeMarkKind[];
+  markNote?: string;
+  markPoints?: EpisodeMarkPoint[];
   linksCount: number;
   notesCount: number;
   left: number;
@@ -164,8 +179,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
   const [newNoteText, setNewNoteText] = useState('');
   const [draftTitle, setDraftTitle] = useState('');
   const [draftIntro, setDraftIntro] = useState('');
+  const [draftMarkNote, setDraftMarkNote] = useState('');
+  const [epMarkFilters, setEpMarkFilters] = useState<EpisodeMarkKind[]>([]);
+  const [newPointKind, setNewPointKind] = useState<EpisodeMarkKind>('key');
+  const [newPointTime, setNewPointTime] = useState('');
+  const [newPointDesc, setNewPointDesc] = useState('');
+  const [editingPointId, setEditingPointId] = useState<string | null>(null);
+  const [editPointTime, setEditPointTime] = useState('');
+  const [editPointDesc, setEditPointDesc] = useState('');
   const isComposingTitleRef = useRef(false);
   const isComposingIntroRef = useRef(false);
+  const isComposingMarkNoteRef = useRef(false);
   const [miniCalMonth, setMiniCalMonth] = useState<{ year: number; month: number }>(() => {
     const now = new Date();
     return { year: now.getFullYear(), month: now.getMonth() };
@@ -187,7 +211,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
     el: HTMLElement,
     payload: Omit<EpHoverPreview, 'left' | 'top' | 'placeAbove'>
   ) => {
-    if (!payload.title && !payload.intro && payload.linksCount === 0 && payload.notesCount === 0) {
+    if (
+      !payload.title &&
+      !payload.intro &&
+      !payload.markNote &&
+      (!payload.marks || payload.marks.length === 0) &&
+      (!payload.markPoints || payload.markPoints.length === 0) &&
+      payload.linksCount === 0 &&
+      payload.notesCount === 0
+    ) {
       clearHoverPreview();
       return;
     }
@@ -331,25 +363,39 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
   useEffect(() => {
     setEditingTarget(null);
     setNewNoteText('');
+    setEpMarkFilters([]);
   }, [item?.id]);
 
   useEffect(() => {
     isComposingTitleRef.current = false;
     isComposingIntroRef.current = false;
+    isComposingMarkNoteRef.current = false;
+    setDraftTitle('');
+    setDraftIntro('');
+    setDraftMarkNote('');
+    setNewPointTime('');
+    setNewPointDesc('');
+    setEditingPointId(null);
+    setEditPointTime('');
+    setEditPointDesc('');
     if (!item || !editingTarget) {
-      setDraftTitle('');
-      setDraftIntro('');
       return;
     }
     if (editingTarget.kind === 'main') {
       const info = getEpisodeInfo(item, editingTarget.epNo);
       setDraftTitle(info?.title || '');
       setDraftIntro(info?.intro || '');
+      setDraftMarkNote(info?.markNote || '');
+      setNewPointKind(info?.marks?.includes('favorite') && !info?.marks?.includes('key') ? 'favorite' : 'key');
     } else {
       const ex = item.extraEpisodes.find((e) => e.idx === editingTarget.extraIdx);
       const detail = ex ? getExtraEpisodeDetail(ex, editingTarget.subIdx) : null;
       setDraftTitle(detail?.title || '');
       setDraftIntro(detail?.intro || '');
+      setDraftMarkNote(detail?.markNote || '');
+      setNewPointKind(
+        detail?.marks?.includes('favorite') && !detail?.marks?.includes('key') ? 'favorite' : 'key'
+      );
     }
   }, [
     item?.id,
@@ -1025,6 +1071,156 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
         )}
 
         {activeTab === 'episodes' && !item.isMediaOnly && (() => {
+          const activeMarks: EpisodeMarkKind[] = editingMainInfo
+            ? editingMainInfo.marks || []
+            : editingExtraDetail?.marks || [];
+          const activeMarkPoints: EpisodeMarkPoint[] = editingMainInfo
+            ? editingMainInfo.markPoints || []
+            : editingExtraDetail?.markPoints || [];
+
+          const toggleEpisodeMark = (mark: EpisodeMarkKind) => {
+            const apply = (prevMarks?: EpisodeMarkKind[]): EpisodeMarkKind[] | undefined => {
+              const cur = Array.isArray(prevMarks) ? [...prevMarks] : [];
+              const next = cur.includes(mark) ? cur.filter((m) => m !== mark) : [...cur, mark];
+              return next.length > 0 ? next : undefined;
+            };
+            const willAdd = !activeMarks.includes(mark);
+            if (willAdd) setNewPointKind(mark);
+            if (editingMainInfo) {
+              onUpdateEpisodeInfo(item.id, editingMainInfo.epNo, (prev) => ({
+                ...prev,
+                marks: apply(prev.marks),
+              }));
+            } else if (editingExtraObj) {
+              onUpdateExtraEpisodeDetail(item.id, editingExtraObj.idx, editingExtraSubIdx, (prev) => ({
+                ...prev,
+                marks: apply(prev.marks),
+              }));
+            }
+          };
+
+          const commitMarkNote = (val: string) => {
+            if (editingMainInfo) {
+              onUpdateEpisodeInfo(item.id, editingMainInfo.epNo, (prev) => ({
+                ...prev,
+                markNote: val || undefined,
+              }));
+            } else if (editingExtraObj) {
+              onUpdateExtraEpisodeDetail(item.id, editingExtraObj.idx, editingExtraSubIdx, (prev) => ({
+                ...prev,
+                markNote: val || undefined,
+              }));
+            }
+          };
+
+          const updateActiveMarkPoints = (
+            updater: (prevPoints: EpisodeMarkPoint[], prevMarks: EpisodeMarkKind[]) => {
+              markPoints: EpisodeMarkPoint[];
+              marks: EpisodeMarkKind[];
+            }
+          ) => {
+            if (editingMainInfo) {
+              onUpdateEpisodeInfo(item.id, editingMainInfo.epNo, (prev) => {
+                const res = updater(prev.markPoints || [], prev.marks || []);
+                return {
+                  ...prev,
+                  markPoints: res.markPoints.length > 0 ? res.markPoints : undefined,
+                  marks: res.marks.length > 0 ? res.marks : undefined,
+                };
+              });
+            } else if (editingExtraObj) {
+              onUpdateExtraEpisodeDetail(item.id, editingExtraObj.idx, editingExtraSubIdx, (prev) => {
+                const res = updater(prev.markPoints || [], prev.marks || []);
+                return {
+                  ...prev,
+                  markPoints: res.markPoints.length > 0 ? res.markPoints : undefined,
+                  marks: res.marks.length > 0 ? res.marks : undefined,
+                };
+              });
+            }
+          };
+
+          const handleAddMarkPoint = () => {
+            const time = newPointTime.trim();
+            const desc = newPointDesc.trim();
+            if (!time && !desc) return;
+            const point: EpisodeMarkPoint = {
+              id: `mp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+              kind: newPointKind,
+              time,
+              desc,
+            };
+            updateActiveMarkPoints((prevPoints, prevMarks) => ({
+              markPoints: [...prevPoints, point],
+              marks: prevMarks.includes(point.kind) ? prevMarks : [...prevMarks, point.kind],
+            }));
+            setNewPointTime('');
+            setNewPointDesc('');
+          };
+
+          const getMarkCardStyle = (marks: EpisodeMarkKind[]) => {
+            const hasKey = marks.includes('key');
+            const hasFav = marks.includes('favorite');
+            if (hasKey && hasFav) {
+              return {
+                topBar: 'bg-gradient-to-r from-amber-400 via-orange-400 to-rose-400',
+                card: 'border-amber-300/90 bg-gradient-to-br from-amber-50/60 via-white to-rose-50/55 hover:border-amber-400',
+              };
+            }
+            if (hasKey) {
+              return {
+                topBar: 'bg-amber-400',
+                card: 'border-amber-300/90 bg-amber-50/45 hover:border-amber-400',
+              };
+            }
+            if (hasFav) {
+              return {
+                topBar: 'bg-rose-400',
+                card: 'border-rose-300/85 bg-rose-50/45 hover:border-rose-400',
+              };
+            }
+            return null;
+          };
+
+          const mainRows = Array.from({ length: item.totalEp }, (_, i) => {
+            const epNo = item.startEp + i;
+            const info = getEpisodeInfo(item, epNo);
+            const marks: EpisodeMarkKind[] = info?.marks || [];
+            return { i, epNo, info, marks };
+          });
+
+          const totalKeyCount =
+            mainRows.filter((r) => r.marks.includes('key')).length +
+            item.extraEpisodes.reduce((sum, ex) => {
+              let c = 0;
+              for (let s = 0; s < ex.count; s++) {
+                if (getExtraEpisodeDetail(ex, s).marks?.includes('key')) c += 1;
+              }
+              return sum + c;
+            }, 0);
+
+          const totalFavCount =
+            mainRows.filter((r) => r.marks.includes('favorite')).length +
+            item.extraEpisodes.reduce((sum, ex) => {
+              let c = 0;
+              for (let s = 0; s < ex.count; s++) {
+                if (getExtraEpisodeDetail(ex, s).marks?.includes('favorite')) c += 1;
+              }
+              return sum + c;
+            }, 0);
+
+          const effectiveFilters: EpisodeMarkKind[] = epMarkFilters.filter((k) =>
+            k === 'key' ? totalKeyCount > 0 : totalFavCount > 0
+          );
+          const isFilterActive = effectiveFilters.length > 0;
+          const toggleMarkFilter = (k: EpisodeMarkKind) => {
+            setEpMarkFilters((prev) =>
+              prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]
+            );
+          };
+          const matchesMarkFilters = (marks: EpisodeMarkKind[]) =>
+            !isFilterActive || effectiveFilters.some((f) => marks.includes(f));
+
           const episodeDetailEditorEl =
             editingMainInfo || (editingExtraObj && editingExtraDetail) ? (
               <div className="border border-zinc-300 rounded-xl p-3.5 bg-zinc-50/80 space-y-2.5 shadow-xs">
@@ -1068,6 +1264,256 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                   >
                     收起
                   </button>
+                </div>
+
+                {/* Plot Highlight Marking Bar */}
+                <div className="space-y-1.5 pt-0.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => toggleEpisodeMark('key')}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors whitespace-nowrap ${
+                        activeMarks.includes('key')
+                          ? 'bg-amber-500 border-amber-500 text-white shadow-xs'
+                          : 'bg-white border-zinc-200 text-zinc-600 hover:border-amber-300 hover:text-amber-700 hover:bg-amber-50/50'
+                      }`}
+                    >
+                      <Flag className={`w-3 h-3 ${activeMarks.includes('key') ? 'fill-white' : ''}`} />
+                      <span>关键剧情</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleEpisodeMark('favorite')}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors whitespace-nowrap ${
+                        activeMarks.includes('favorite')
+                          ? 'bg-rose-500 border-rose-500 text-white shadow-xs'
+                          : 'bg-white border-zinc-200 text-zinc-600 hover:border-rose-300 hover:text-rose-600 hover:bg-rose-50/50'
+                      }`}
+                    >
+                      <Heart className={`w-3 h-3 ${activeMarks.includes('favorite') ? 'fill-white' : ''}`} />
+                      <span>感兴趣</span>
+                    </button>
+                  </div>
+                  {/* Legacy single-line note (shown only if already filled) */}
+                  {draftMarkNote && (
+                    <input
+                      type="text"
+                      value={draftMarkNote}
+                      onCompositionStart={() => {
+                        isComposingMarkNoteRef.current = true;
+                      }}
+                      onCompositionEnd={(e) => {
+                        isComposingMarkNoteRef.current = false;
+                        const val = e.currentTarget.value;
+                        setDraftMarkNote(val);
+                        commitMarkNote(val);
+                      }}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDraftMarkNote(val);
+                        if (isComposingMarkNoteRef.current) return;
+                        commitMarkNote(val);
+                      }}
+                      placeholder="一句话标注看点（可选）"
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-amber-200/90 rounded-md focus:outline-none focus:border-amber-400"
+                    />
+                  )}
+
+                  {/* Timestamped plot highlights (time + description) */}
+                  {(activeMarks.length > 0 || activeMarkPoints.length > 0) && (
+                    <div className="space-y-1.5 rounded-lg bg-white/90 border border-zinc-200/90 p-2">
+                      {activeMarkPoints.length > 0 && (
+                        <div className="space-y-1">
+                          {activeMarkPoints.map((pt) => {
+                            const isPtFav = pt.kind === 'favorite';
+                            const isEditingPt = editingPointId === pt.id;
+                            if (isEditingPt) {
+                              return (
+                                <div key={pt.id} className="flex items-center gap-1">
+                                  <input
+                                    type="text"
+                                    value={editPointTime}
+                                    onChange={(e) => setEditPointTime(e.target.value)}
+                                    placeholder="08:42"
+                                    className="w-[74px] shrink-0 px-2 py-1 text-[11px] font-mono-num bg-white border border-zinc-300 rounded focus:outline-none focus:border-amber-400"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={editPointDesc}
+                                    onChange={(e) => setEditPointDesc(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.nativeEvent.isComposing) return;
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        const nt = editPointTime.trim();
+                                        const nd = editPointDesc.trim();
+                                        if (!nt && !nd) return;
+                                        updateActiveMarkPoints((prevPoints, prevMarks) => ({
+                                          markPoints: prevPoints.map((x) =>
+                                            x.id === pt.id ? { ...x, time: nt, desc: nd } : x
+                                          ),
+                                          marks: prevMarks,
+                                        }));
+                                        setEditingPointId(null);
+                                      } else if (e.key === 'Escape') {
+                                        setEditingPointId(null);
+                                      }
+                                    }}
+                                    placeholder="剧情简介"
+                                    className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-white border border-zinc-300 rounded focus:outline-none focus:border-amber-400"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const nt = editPointTime.trim();
+                                      const nd = editPointDesc.trim();
+                                      if (!nt && !nd) return;
+                                      updateActiveMarkPoints((prevPoints, prevMarks) => ({
+                                        markPoints: prevPoints.map((x) =>
+                                          x.id === pt.id ? { ...x, time: nt, desc: nd } : x
+                                        ),
+                                        marks: prevMarks,
+                                      }));
+                                      setEditingPointId(null);
+                                    }}
+                                    className="px-2 py-1 text-[10px] font-medium rounded bg-zinc-900 text-white shrink-0"
+                                  >
+                                    保存
+                                  </button>
+                                </div>
+                              );
+                            }
+                            return (
+                              <div
+                                key={pt.id}
+                                className={`flex items-start gap-1.5 px-2 py-1 rounded-md border text-[11px] ${
+                                  isPtFav
+                                    ? 'bg-rose-50/60 border-rose-200/80'
+                                    : 'bg-amber-50/60 border-amber-200/80'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  title="点击切换 关键剧情 / 感兴趣"
+                                  onClick={() => {
+                                    const nextKind: EpisodeMarkKind = isPtFav ? 'key' : 'favorite';
+                                    updateActiveMarkPoints((prevPoints, prevMarks) => ({
+                                      markPoints: prevPoints.map((x) =>
+                                        x.id === pt.id ? { ...x, kind: nextKind } : x
+                                      ),
+                                      marks: prevMarks.includes(nextKind)
+                                        ? prevMarks
+                                        : [...prevMarks, nextKind],
+                                    }));
+                                  }}
+                                  className="mt-0.5 shrink-0"
+                                >
+                                  {isPtFav ? (
+                                    <Heart className="w-3 h-3 text-rose-500 fill-rose-500" />
+                                  ) : (
+                                    <Flag className="w-3 h-3 text-amber-500 fill-amber-500" />
+                                  )}
+                                </button>
+                                {pt.time && (
+                                  <span
+                                    className={`font-mono-num text-[10px] font-semibold shrink-0 mt-[1px] ${
+                                      isPtFav ? 'text-rose-700' : 'text-amber-700'
+                                    }`}
+                                  >
+                                    {pt.time}
+                                  </span>
+                                )}
+                                <span
+                                  onClick={() => {
+                                    setEditingPointId(pt.id);
+                                    setEditPointTime(pt.time);
+                                    setEditPointDesc(pt.desc);
+                                  }}
+                                  title="点击修改时间或简介"
+                                  className="flex-1 min-w-0 text-zinc-700 leading-snug break-words cursor-pointer hover:text-zinc-950"
+                                >
+                                  {pt.desc || '（未填简介）'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    updateActiveMarkPoints((prevPoints, prevMarks) => ({
+                                      markPoints: prevPoints.filter((x) => x.id !== pt.id),
+                                      marks: prevMarks,
+                                    }));
+                                  }}
+                                  className="p-0.5 text-zinc-300 hover:text-rose-600 shrink-0"
+                                  title="删除该看点"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setNewPointKind((k) => (k === 'key' ? 'favorite' : 'key'))}
+                          title={
+                            newPointKind === 'key'
+                              ? '当前类型：关键剧情（点击切为感兴趣）'
+                              : '当前类型：感兴趣（点击切为关键剧情）'
+                          }
+                          className={`p-1.5 rounded-md border shrink-0 transition-colors ${
+                            newPointKind === 'favorite'
+                              ? 'bg-rose-50 border-rose-300 text-rose-500'
+                              : 'bg-amber-50 border-amber-300 text-amber-600'
+                          }`}
+                        >
+                          {newPointKind === 'favorite' ? (
+                            <Heart className="w-3 h-3 fill-rose-500" />
+                          ) : (
+                            <Flag className="w-3 h-3 fill-amber-500" />
+                          )}
+                        </button>
+                        <input
+                          type="text"
+                          value={newPointTime}
+                          onChange={(e) => setNewPointTime(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing) return;
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddMarkPoint();
+                            }
+                          }}
+                          placeholder="时间 08:42"
+                          className="w-[78px] shrink-0 px-2 py-1 text-[11px] font-mono-num bg-white border border-zinc-200 rounded-md focus:outline-none focus:border-amber-400"
+                        />
+                        <input
+                          type="text"
+                          value={newPointDesc}
+                          onChange={(e) => setNewPointDesc(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing) return;
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddMarkPoint();
+                            }
+                          }}
+                          placeholder="看点简介（回车添加）"
+                          className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-white border border-zinc-200 rounded-md focus:outline-none focus:border-amber-400"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddMarkPoint}
+                          disabled={!newPointTime.trim() && !newPointDesc.trim()}
+                          className="p-1.5 rounded-md bg-zinc-900 text-white hover:bg-zinc-800 disabled:opacity-35 shrink-0 transition-colors"
+                          title="添加时间看点"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <input
@@ -1312,34 +1758,107 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
               </div>
             ) : null;
 
+          const visibleMainRows = mainRows.filter((r) => matchesMarkFilters(r.marks));
+
           const mainEditingIdx =
-            editingTarget?.kind === 'main' ? editingTarget.epNo - item.startEp : -1;
+            editingTarget?.kind === 'main'
+              ? visibleMainRows.findIndex((r) => r.epNo === editingTarget.epNo)
+              : -1;
           const mainInsertAfterIdx =
-            mainEditingIdx >= 0 && mainEditingIdx < item.totalEp
-              ? Math.min(item.totalEp - 1, Math.floor(mainEditingIdx / 3) * 3 + 2)
+            mainEditingIdx >= 0 && mainEditingIdx < visibleMainRows.length
+              ? Math.min(visibleMainRows.length - 1, Math.floor(mainEditingIdx / 3) * 3 + 2)
               : -1;
 
           return (
           <div className="space-y-4">
+            {/* Mark quick filter strip (supports multi-select across 关键剧情 & 感兴趣) */}
+            {(totalKeyCount > 0 || totalFavCount > 0) && (
+              <div className="flex items-center gap-1 p-1 rounded-lg bg-zinc-100/90 border border-zinc-200/70">
+                <button
+                  type="button"
+                  onClick={() => setEpMarkFilters([])}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap font-mono-num ${
+                    !isFilterActive
+                      ? 'bg-white text-zinc-900 shadow-xs'
+                      : 'text-zinc-600 hover:text-zinc-900'
+                  }`}
+                >
+                  全部 {item.totalEp + item.extraTotalCount}
+                </button>
+                {totalKeyCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => toggleMarkFilter('key')}
+                    aria-pressed={effectiveFilters.includes('key')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap font-mono-num ${
+                      effectiveFilters.includes('key')
+                        ? 'bg-amber-500 text-white shadow-xs'
+                        : 'text-amber-700 hover:bg-amber-50'
+                    }`}
+                  >
+                    <Flag
+                      className={`w-3 h-3 ${
+                        effectiveFilters.includes('key') ? 'fill-white' : 'fill-amber-500/20'
+                      }`}
+                    />
+                    <span>关键剧情 {totalKeyCount}</span>
+                  </button>
+                )}
+                {totalFavCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => toggleMarkFilter('favorite')}
+                    aria-pressed={effectiveFilters.includes('favorite')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap font-mono-num ${
+                      effectiveFilters.includes('favorite')
+                        ? 'bg-rose-500 text-white shadow-xs'
+                        : 'text-rose-600 hover:bg-rose-50'
+                    }`}
+                  >
+                    <Heart
+                      className={`w-3 h-3 ${
+                        effectiveFilters.includes('favorite') ? 'fill-white' : 'fill-rose-500/20'
+                      }`}
+                    />
+                    <span>感兴趣 {totalFavCount}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Section 1: Main Episodes */}
             <div className="space-y-2.5">
               <div className="flex items-center justify-between text-xs text-zinc-500">
                 <span className="inline-flex items-center gap-1.5 font-medium text-zinc-800">
                   <span className="w-1.5 h-3.5 rounded-full bg-indigo-500" />
-                  正篇 · 共 {item.totalEp} 集（第{item.startEp}~{item.endEpNo}集），已播 {item.airedEp} 集
+                  {!isFilterActive
+                    ? `正篇 · 共 ${item.totalEp} 集（第${item.startEp}~${item.endEpNo}集），已播 ${item.airedEp} 集`
+                    : `正篇 · 已标记 ${visibleMainRows.length} 集`}
                 </span>
                 {hasAnyEpisodeInfo(item) && <span className="text-emerald-700 font-medium">已录详情</span>}
               </div>
 
+              {visibleMainRows.length === 0 ? (
+                <p className="text-[11px] text-zinc-400 py-2">正篇暂无符合该标记的集数</p>
+              ) : (
               <div className="grid grid-cols-3 gap-2">
-                {Array.from({ length: item.totalEp }, (_, i) => {
-                  const epNo = item.startEp + i;
-                  const info = getEpisodeInfo(item, epNo);
+                {visibleMainRows.map(({ i, epNo, info, marks }, visIdx) => {
                   const isWatched = i < item.watchedEp;
                   const isAired = epNo <= item.startEp + item.airedEp - 1;
                   const isEditing = editingTarget?.kind === 'main' && editingTarget.epNo === epNo;
+                  const markStyle = getMarkCardStyle(marks);
+                  const hasKey = marks.includes('key');
+                  const hasFav = marks.includes('favorite');
+                  const markPoints = info?.markPoints || [];
                   const hasContent = Boolean(
-                    info && (info.title || info.intro || info.notes.length > 0 || info.links.length > 0)
+                    info &&
+                      (info.title ||
+                        info.intro ||
+                        info.markNote ||
+                        marks.length > 0 ||
+                        markPoints.length > 0 ||
+                        info.notes.length > 0 ||
+                        info.links.length > 0)
                   );
 
                   return (
@@ -1358,21 +1877,48 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                             isAired,
                             title: info?.title?.trim() || '',
                             intro: info?.intro?.trim() || '',
+                            marks,
+                            markNote: info?.markNote?.trim() || '',
+                            markPoints,
                             linksCount: info?.links?.length || 0,
                             notesCount: info?.notes?.length || 0,
                           });
                         }}
                         onMouseLeave={clearHoverPreview}
-                        className={`rounded-lg border p-2 cursor-pointer transition-all ${
+                        className={`relative overflow-hidden rounded-lg border p-2 cursor-pointer transition-all ${
                           isEditing
                             ? 'border-zinc-900 bg-zinc-50 ring-1 ring-zinc-900/10'
+                            : markStyle
+                            ? markStyle.card
                             : isWatched
                             ? 'border-emerald-200 bg-emerald-50/50'
                             : 'border-zinc-200 bg-white hover:border-zinc-400'
                         } ${!isAired ? 'opacity-50' : ''}`}
                       >
+                        {markStyle && (
+                          <span
+                            aria-hidden="true"
+                            className={`absolute top-0 left-0 right-0 h-[2.5px] ${markStyle.topBar}`}
+                          />
+                        )}
                         <div className="flex items-center justify-between gap-1">
-                          <span className="text-xs font-mono-num font-semibold text-zinc-900">第{epNo}集</span>
+                          <span className="inline-flex items-center gap-1 min-w-0">
+                            <span className="text-xs font-mono-num font-semibold text-zinc-900 whitespace-nowrap">
+                              第{epNo}集
+                            </span>
+                            {hasKey && (
+                              <Flag
+                                className="w-2.5 h-2.5 text-amber-500 fill-amber-500 shrink-0"
+                                aria-label="关键剧情"
+                              />
+                            )}
+                            {hasFav && (
+                              <Heart
+                                className="w-2.5 h-2.5 text-rose-500 fill-rose-500 shrink-0"
+                                aria-label="感兴趣"
+                              />
+                            )}
+                          </span>
                           <button
                             type="button"
                             disabled={!isAired}
@@ -1382,7 +1928,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                               const nextWatched = isWatched ? Math.max(0, epNo - item.startEp) : epNo - item.startEp + 1;
                               onSetWatchedEp(item.id, nextWatched);
                             }}
-                            className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
+                            className={`text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0 ${
                               isWatched
                                 ? 'bg-emerald-600 text-white'
                                 : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 disabled:opacity-40'
@@ -1402,7 +1948,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                               <div className="text-[10px] text-zinc-500 line-clamp-2 leading-[1.35]">
                                 {info.intro}
                               </div>
-                            ) : !info?.title ? (
+                            ) : !info?.title && ((info?.links?.length || 0) > 0 || (info?.notes?.length || 0) > 0) ? (
                               <div className="text-[10px] text-zinc-400 truncate">
                                 已录详情
                               </div>
@@ -1410,13 +1956,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                           </div>
                         )}
                       </div>
-                      {i === mainInsertAfterIdx && episodeDetailEditorEl && (
+                      {visIdx === mainInsertAfterIdx && episodeDetailEditorEl && (
                         <div className="col-span-3">{episodeDetailEditorEl}</div>
                       )}
                     </React.Fragment>
                   );
                 })}
               </div>
+              )}
             </div>
 
             {/* Section 2: SP / OVA / OAD / Special Episodes */}
@@ -1442,13 +1989,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                   {item.extraEpisodes.map((ex) => {
                     const typeTone = getExtraTrackPalette(ex.type);
 
+                    const extraSubRows = Array.from({ length: ex.count }, (_, subIdx) => {
+                      const detail = getExtraEpisodeDetail(ex, subIdx);
+                      const marks: EpisodeMarkKind[] = detail.marks || [];
+                      return { subIdx, detail, marks };
+                    });
+                    const visibleExtraRows = extraSubRows.filter((r) => matchesMarkFilters(r.marks));
+
+                    if (visibleExtraRows.length === 0) return null;
+
                     const extraEditingIdx =
                       editingTarget?.kind === 'extra' && editingTarget.extraIdx === ex.idx
-                        ? editingTarget.subIdx
+                        ? visibleExtraRows.findIndex((r) => r.subIdx === editingTarget.subIdx)
                         : -1;
                     const extraInsertAfterIdx =
-                      extraEditingIdx >= 0 && extraEditingIdx < ex.count
-                        ? Math.min(ex.count - 1, Math.floor(extraEditingIdx / 3) * 3 + 2)
+                      extraEditingIdx >= 0 && extraEditingIdx < visibleExtraRows.length
+                        ? Math.min(visibleExtraRows.length - 1, Math.floor(extraEditingIdx / 3) * 3 + 2)
                         : -1;
 
                     return (
@@ -1478,18 +2034,27 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                         </div>
 
                         <div className="grid grid-cols-3 gap-2">
-                          {Array.from({ length: ex.count }, (_, subIdx) => {
+                          {visibleExtraRows.map(({ subIdx, detail, marks }, visIdx) => {
                             const subLabel = getExtraEpisodeSubLabel(ex, subIdx);
                             const cardEpLabel = ex.count > 1 ? `第${subIdx + 1}集` : subLabel;
-                            const detail = getExtraEpisodeDetail(ex, subIdx);
                             const isWatched = subIdx < ex.watched;
                             const isAired = subIdx < ex.airedCount;
                             const isEditing =
                               editingTarget?.kind === 'extra' &&
                               editingTarget.extraIdx === ex.idx &&
                               editingTarget.subIdx === subIdx;
+                            const markStyle = getMarkCardStyle(marks);
+                            const hasKey = marks.includes('key');
+                            const hasFav = marks.includes('favorite');
+                            const markPoints = detail.markPoints || [];
                             const hasContent = Boolean(
-                              detail.title || detail.intro || detail.notes.length > 0 || detail.links.length > 0
+                              detail.title ||
+                                detail.intro ||
+                                detail.markNote ||
+                                marks.length > 0 ||
+                                markPoints.length > 0 ||
+                                detail.notes.length > 0 ||
+                                detail.links.length > 0
                             );
 
                             return (
@@ -1512,24 +2077,49 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                                       isAired,
                                       title: detail.title.trim(),
                                       intro: detail.intro.trim(),
+                                      marks,
+                                      markNote: detail.markNote?.trim() || '',
+                                      markPoints,
                                       linksCount: detail.links.length,
                                       notesCount: detail.notes.length,
                                     });
                                   }}
                                   onMouseLeave={clearHoverPreview}
-                                  className={`rounded-lg border p-2 cursor-pointer transition-all ${
+                                  className={`relative overflow-hidden rounded-lg border p-2 cursor-pointer transition-all ${
                                     isEditing
                                       ? 'border-zinc-900 bg-zinc-50 ring-1 ring-zinc-900/10'
+                                      : markStyle
+                                      ? markStyle.card
                                       : isWatched
                                       ? typeTone.watchedCard
                                       : `border-zinc-200 bg-white ${typeTone.hoverCard}`
                                   } ${!isAired ? 'opacity-50' : ''}`}
                                 >
-                                  <div className="flex items-center justify-between gap-1">
+                                  {markStyle && (
                                     <span
-                                      className={`text-xs font-mono-num font-semibold truncate ${typeTone.text}`}
-                                    >
-                                      {cardEpLabel}
+                                      aria-hidden="true"
+                                      className={`absolute top-0 left-0 right-0 h-[2.5px] ${markStyle.topBar}`}
+                                    />
+                                  )}
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="inline-flex items-center gap-1 min-w-0">
+                                      <span
+                                        className={`text-xs font-mono-num font-semibold truncate ${typeTone.text}`}
+                                      >
+                                        {cardEpLabel}
+                                      </span>
+                                      {hasKey && (
+                                        <Flag
+                                          className="w-2.5 h-2.5 text-amber-500 fill-amber-500 shrink-0"
+                                          aria-label="关键剧情"
+                                        />
+                                      )}
+                                      {hasFav && (
+                                        <Heart
+                                          className="w-2.5 h-2.5 text-rose-500 fill-rose-500 shrink-0"
+                                          aria-label="感兴趣"
+                                        />
+                                      )}
                                     </span>
                                     <button
                                       type="button"
@@ -1560,7 +2150,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                                         <div className="text-[10px] text-zinc-500 line-clamp-2 leading-[1.35]">
                                           {detail.intro}
                                         </div>
-                                      ) : !detail.title ? (
+                                      ) : !detail.title && (detail.links.length > 0 || detail.notes.length > 0) ? (
                                         <div className="text-[10px] text-zinc-400 truncate">
                                           已录详情
                                         </div>
@@ -1568,7 +2158,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                                     </div>
                                   )}
                                 </div>
-                                {subIdx === extraInsertAfterIdx && episodeDetailEditorEl && (
+                                {visIdx === extraInsertAfterIdx && episodeDetailEditorEl && (
                                   <div className="col-span-3">{episodeDetailEditorEl}</div>
                                 )}
                               </React.Fragment>
@@ -1578,6 +2168,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                       </div>
                     );
                   })}
+                  {isFilterActive &&
+                    item.extraEpisodes.every((ex) => {
+                      for (let s = 0; s < ex.count; s++) {
+                        if (matchesMarkFilters(getExtraEpisodeDetail(ex, s).marks || [])) return false;
+                      }
+                      return true;
+                    }) && (
+                      <p className="text-[11px] text-zinc-400">SP / OVA 暂无符合该标记的集数</p>
+                    )}
                 </div>
               )}
             </div>
@@ -1960,6 +2559,65 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                 </div>
 
             <div className="p-3 space-y-1.5">
+              {((hoverPreview.marks && hoverPreview.marks.length > 0) ||
+                hoverPreview.markNote ||
+                (hoverPreview.markPoints && hoverPreview.markPoints.length > 0)) && (
+                <div className="space-y-1.5 pb-1.5 border-b border-zinc-100">
+                  {hoverPreview.marks && hoverPreview.marks.length > 0 && (
+                    <div className="flex items-center gap-2 text-[10px] font-medium">
+                      {hoverPreview.marks.includes('key') && (
+                        <span className="inline-flex items-center gap-1 text-amber-700">
+                          <Flag className="w-3 h-3 text-amber-500 fill-amber-500" />
+                          关键剧情
+                        </span>
+                      )}
+                      {hoverPreview.marks.includes('favorite') && (
+                        <span className="inline-flex items-center gap-1 text-rose-600">
+                          <Heart className="w-3 h-3 text-rose-500 fill-rose-500" />
+                          感兴趣
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {hoverPreview.markNote && (
+                    <div className="text-[11px] font-medium text-amber-800 leading-snug break-words">
+                      {hoverPreview.markNote}
+                    </div>
+                  )}
+                  {hoverPreview.markPoints && hoverPreview.markPoints.length > 0 && (
+                    <div className="space-y-1">
+                      {hoverPreview.markPoints.map((pt) => {
+                        const isPtFav = pt.kind === 'favorite';
+                        return (
+                          <div
+                            key={pt.id}
+                            className="flex items-start gap-1.5 text-[11px] leading-snug"
+                          >
+                            {isPtFav ? (
+                              <Heart className="w-2.5 h-2.5 mt-[3px] text-rose-500 fill-rose-500 shrink-0" />
+                            ) : (
+                              <Flag className="w-2.5 h-2.5 mt-[3px] text-amber-500 fill-amber-500 shrink-0" />
+                            )}
+                            {pt.time && (
+                              <span
+                                className={`inline-flex items-center gap-0.5 font-mono-num text-[10px] font-semibold shrink-0 mt-[1px] ${
+                                  isPtFav ? 'text-rose-700' : 'text-amber-700'
+                                }`}
+                              >
+                                <Clock className="w-2.5 h-2.5 opacity-75" />
+                                {pt.time}
+                              </span>
+                            )}
+                            <span className="text-zinc-700 break-words min-w-0">
+                              {pt.desc || (isPtFav ? '感兴趣剧情' : '关键剧情')}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
               {hoverPreview.title && (
                 <div className="text-xs font-semibold text-zinc-900 leading-snug break-words">
                   {hoverPreview.title}

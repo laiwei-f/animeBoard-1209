@@ -52,11 +52,23 @@ export interface AdaptationItem {
   adaptedVolumeIds?: string[];
 }
 
+export type EpisodeMarkKind = 'key' | 'favorite';
+
+export interface EpisodeMarkPoint {
+  id: string;
+  kind: EpisodeMarkKind;
+  time: string;
+  desc: string;
+}
+
 export interface ExtraEpisodeDetail {
   title: string;
   intro: string;
   links: LinkItem[];
   notes: string[];
+  marks?: EpisodeMarkKind[];
+  markNote?: string;
+  markPoints?: EpisodeMarkPoint[];
 }
 
 export interface ExtraEpisode {
@@ -134,6 +146,9 @@ export interface EpisodeInfo {
   intro: string;
   links: LinkItem[];
   notes: string[];
+  marks?: EpisodeMarkKind[];
+  markNote?: string;
+  markPoints?: EpisodeMarkPoint[];
 }
 
 export interface AnimeItem {

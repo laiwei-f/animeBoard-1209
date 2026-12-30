@@ -93,16 +93,53 @@ export function normalizeVoiceActors(item: Partial<AnimeItem>): string[] {
   return out;
 }
 
+export function normalizeEpisodeMarks(raw: unknown): Array<'key' | 'favorite'> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<'key' | 'favorite'> = [];
+  for (const v of raw) {
+    if ((v === 'key' || v === 'favorite') && !out.includes(v)) {
+      out.push(v);
+    }
+  }
+  return out;
+}
+
+export function normalizeEpisodeMarkPoints(
+  raw: unknown
+): Array<{ id: string; kind: 'key' | 'favorite'; time: string; desc: string }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ id: string; kind: 'key' | 'favorite'; time: string; desc: string }> = [];
+  raw.forEach((p, idx) => {
+    if (!p || typeof p !== 'object') return;
+    const obj = p as Record<string, unknown>;
+    const kind: 'key' | 'favorite' = obj.kind === 'favorite' ? 'favorite' : 'key';
+    const time = String(obj.time || '').trim();
+    const desc = String(obj.desc || '').trim();
+    if (!time && !desc) return;
+    const id = String(obj.id || '').trim() || `mp-${idx}-${time}`;
+    out.push({ id, kind, time, desc });
+  });
+  return out;
+}
+
 export function normalizeEpisodes(eps?: EpisodeInfo[]): EpisodeInfo[] {
   if (!Array.isArray(eps)) return [];
   return eps
-    .map((e) => ({
-      epNo: Math.max(1, Number(e?.epNo) || 0),
-      title: String(e?.title || '').trim(),
-      intro: String(e?.intro || '').trim(),
-      links: normalizeLinkList(e),
-      notes: Array.isArray(e?.notes) ? e.notes.map((n) => String(n || '').trim()).filter(Boolean) : [],
-    }))
+    .map((e) => {
+      const marks = normalizeEpisodeMarks(e?.marks);
+      const markNote = String(e?.markNote || '').trim();
+      const markPoints = normalizeEpisodeMarkPoints(e?.markPoints);
+      return {
+        epNo: Math.max(1, Number(e?.epNo) || 0),
+        title: String(e?.title || '').trim(),
+        intro: String(e?.intro || '').trim(),
+        links: normalizeLinkList(e),
+        notes: Array.isArray(e?.notes) ? e.notes.map((n) => String(n || '').trim()).filter(Boolean) : [],
+        ...(marks.length > 0 ? { marks } : {}),
+        ...(markNote ? { markNote } : {}),
+        ...(markPoints.length > 0 ? { markPoints } : {}),
+      };
+    })
     .filter((e) => e.epNo > 0);
 }
 
@@ -133,11 +170,17 @@ export function getExtraEpisodeDetail(
 ): ExtraEpisodeDetail {
   const raw = ex.episodeDetails?.[subIdx];
   if (raw) {
+    const marks = normalizeEpisodeMarks(raw.marks);
+    const markNote = String(raw.markNote || '').trim();
+    const markPoints = normalizeEpisodeMarkPoints(raw.markPoints);
     return {
       title: String(raw.title ?? (ex.count === 1 && subIdx === 0 ? ex.title : '') ?? ''),
       intro: String(raw.intro ?? ''),
       links: normalizeLinkList(raw),
       notes: Array.isArray(raw.notes) ? raw.notes.map((n) => String(n || '').trim()).filter(Boolean) : [],
+      ...(marks.length > 0 ? { marks } : {}),
+      ...(markNote ? { markNote } : {}),
+      ...(markPoints.length > 0 ? { markPoints } : {}),
     };
   }
   return {
@@ -158,7 +201,10 @@ export function hasAnyEpisodeInfo(item: Partial<AnimeItem> | null | undefined): 
           Boolean(d?.title?.trim()) ||
           Boolean(d?.intro?.trim()) ||
           (Array.isArray(d?.links) && d.links.length > 0) ||
-          (Array.isArray(d?.notes) && d.notes.length > 0)
+          (Array.isArray(d?.notes) && d.notes.length > 0) ||
+          normalizeEpisodeMarks(d?.marks).length > 0 ||
+          Boolean(d?.markNote?.trim()) ||
+          normalizeEpisodeMarkPoints(d?.markPoints).length > 0
       );
     });
   }
@@ -255,11 +301,17 @@ export function normalizeExtraEpisodes(item: Partial<AnimeItem>, now: Date): Nor
         Object.entries(ex.episodeDetails).forEach(([k, val]) => {
           const idxNum = Number(k);
           if (Number.isInteger(idxNum) && idxNum >= 0 && val && typeof val === 'object') {
+            const marks = normalizeEpisodeMarks(val.marks);
+            const markNote = String(val.markNote || '').trim();
+            const markPoints = normalizeEpisodeMarkPoints(val.markPoints);
             clean[idxNum] = {
               title: String(val.title ?? ''),
               intro: String(val.intro ?? ''),
               links: normalizeLinkList(val),
               notes: Array.isArray(val.notes) ? val.notes.map((n) => String(n || '').trim()).filter(Boolean) : [],
+              ...(marks.length > 0 ? { marks } : {}),
+              ...(markNote ? { markNote } : {}),
+              ...(markPoints.length > 0 ? { markPoints } : {}),
             };
           }
         });
