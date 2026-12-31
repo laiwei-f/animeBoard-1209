@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, BookMarked, ChevronDown, ChevronRight, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, BookMarked, ChevronDown, ChevronRight, GripVertical, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type { SeriesSource, VolKind, VolumeItem } from '../types';
 import {
   buildSourceAiPatch,
@@ -118,6 +118,8 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
   const [revealedKindsById, setRevealedKindsById] = useState<Record<string, VolKind[]>>({});
   const [newSourceKind, setNewSourceKind] = useState<VolKind>('正卷');
   const [aiPatchSrcId, setAiPatchSrcId] = useState<string | null>(null);
+  const [draggingSrcId, setDraggingSrcId] = useState<string | null>(null);
+  const [dragOverSrcId, setDragOverSrcId] = useState<string | null>(null);
   const scopeKey = seriesScope || '__all__';
 
   useEffect(() => {
@@ -389,11 +391,27 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
   };
 
   const moveSrc = (idx: number, dir: -1 | 1) => {
-    const target = idx + dir;
-    if (target < 0 || target >= draft.length) return;
+    const pos = visibleIndices.indexOf(idx);
+    if (pos < 0) return;
+    const targetPos = pos + dir;
+    if (targetPos < 0 || targetPos >= visibleIndices.length) return;
+    const target = visibleIndices[targetPos];
     setDraft((prev) => {
       const next = [...prev];
       [next[idx], next[target]] = [next[target], next[idx]];
+      return next;
+    });
+  };
+
+  const reorderSrcById = (fromId: string, toId: string) => {
+    if (!fromId || !toId || fromId === toId) return;
+    setDraft((prev) => {
+      const fromIdx = prev.findIndex((s) => s.id === fromId);
+      const toIdx = prev.findIndex((s) => s.id === toId);
+      if (fromIdx < 0 || toIdx < 0) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
       return next;
     });
   };
@@ -549,7 +567,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
               </div>
             </div>
           ) : (
-            visibleIndices.map((idx) => {
+            visibleIndices.map((idx, visPos) => {
               const src = draft[idx];
               const isOpen = expandedIds.has(src.id);
               const vols = normalizeVolumes(src.volumes);
@@ -565,19 +583,58 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
               })
                 .filter(Boolean)
                 .join(' · ');
+              const canDragRow = !editSourceId && visibleIndices.length > 1;
+              const isDraggingRow = draggingSrcId === src.id;
+              const isDragOverRow =
+                dragOverSrcId === src.id && draggingSrcId !== null && draggingSrcId !== src.id;
 
               return (
                 <div
                   key={src.id}
+                  onDragOver={(e) => {
+                    if (!canDragRow || !draggingSrcId || draggingSrcId === src.id) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (dragOverSrcId !== src.id) setDragOverSrcId(src.id);
+                  }}
+                  onDragLeave={(e) => {
+                    const related = e.relatedTarget as Node | null;
+                    if (related && e.currentTarget.contains(related)) return;
+                    if (dragOverSrcId === src.id) setDragOverSrcId(null);
+                  }}
+                  onDrop={(e) => {
+                    if (!canDragRow || !draggingSrcId) return;
+                    e.preventDefault();
+                    const fromId = draggingSrcId;
+                    setDraggingSrcId(null);
+                    setDragOverSrcId(null);
+                    if (fromId && fromId !== src.id) {
+                      reorderSrcById(fromId, src.id);
+                    }
+                  }}
                   style={{
                     background: theme.sectionBg,
-                    borderColor: theme.sectionBorder,
-                    boxShadow:
-                      'inset 0 1px 0 rgba(255,255,255,0.85), 0 8px 22px -10px rgba(15,23,42,0.1)',
+                    borderColor: isDragOverRow ? theme.accent : theme.sectionBorder,
+                    boxShadow: isDragOverRow
+                      ? `0 0 0 2px ${theme.accent}44, 0 10px 26px -10px rgba(15,23,42,0.16)`
+                      : 'inset 0 1px 0 rgba(255,255,255,0.85), 0 8px 22px -10px rgba(15,23,42,0.1)',
                   }}
-                  className="border-[1.5px] rounded-2xl overflow-hidden transition-shadow"
+                  className={`border-[1.5px] rounded-2xl overflow-hidden transition-all ${
+                    isDraggingRow ? 'opacity-45' : ''
+                  }`}
                 >
                   <div
+                    draggable={canDragRow}
+                    onDragStart={(e) => {
+                      if (!canDragRow) return;
+                      setDraggingSrcId(src.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', src.id);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingSrcId(null);
+                      setDragOverSrcId(null);
+                    }}
                     onClick={() => toggleExpand(src.id)}
                     style={{
                       backgroundColor: theme.headerBg,
@@ -588,6 +645,14 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
                     }`}
                   >
                     <div className="flex items-center gap-2 min-w-0">
+                      {canDragRow && (
+                        <span
+                          className="-ml-1 shrink-0 cursor-grab active:cursor-grabbing text-zinc-400 hover:text-zinc-700"
+                          title="拖动调整顺序"
+                        >
+                          <GripVertical className="w-4 h-4" />
+                        </span>
+                      )}
                       {isOpen ? (
                         <ChevronDown className="w-4 h-4 text-zinc-600 shrink-0" />
                       ) : (
@@ -619,7 +684,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
                           <button
                             type="button"
                             onClick={() => moveSrc(idx, -1)}
-                            disabled={idx === 0}
+                            disabled={visPos === 0}
                             className="p-1 text-zinc-500 hover:text-zinc-900 hover:bg-white/60 rounded disabled:opacity-30"
                             title="上移"
                           >
@@ -628,7 +693,7 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
                           <button
                             type="button"
                             onClick={() => moveSrc(idx, 1)}
-                            disabled={idx === draft.length - 1}
+                            disabled={visPos === visibleIndices.length - 1}
                             className="p-1 text-zinc-500 hover:text-zinc-900 hover:bg-white/60 rounded disabled:opacity-30"
                             title="下移"
                           >
@@ -1024,15 +1089,20 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
                 parsed,
                 res.next,
                 draft,
-                opts.selectedRelatedIndices
+                opts.selectedRelatedIndices,
+                opts.relatedSubSeriesOverrides
               );
               if (res.changedCount > 0 || created.length > 0) {
                 setDraft((prev) => {
+                  const idx = prev.findIndex((item) => item.id === targetSrc.id);
+                  if (idx < 0) {
+                    return created.length > 0 ? [...prev, ...created] : prev;
+                  }
                   const next = prev.map((item, i) =>
-                    i === targetIdx && res.changedCount > 0 ? syncLegacyWatchedFields({ ...item, ...res.next }) : item
+                    i === idx && res.changedCount > 0 ? syncLegacyWatchedFields({ ...item, ...res.next }) : item
                   );
                   if (created.length > 0) {
-                    next.splice(targetIdx + 1, 0, ...created);
+                    next.splice(idx + 1, 0, ...created);
                   }
                   return next;
                 });

@@ -35,6 +35,8 @@ interface AiPatchPreviewModalProps {
   selectedRelatedIndices?: Set<number>;
   onToggleRelated?: (index: number) => void;
   onToggleAllRelated?: (selectAll: boolean) => void;
+  relatedSubSeriesOverrides?: Record<number, string>;
+  onChangeRelatedSubSeries?: (index: number, nextSubSeries: string) => void;
 }
 
 type SectionFilter =
@@ -122,6 +124,8 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
   selectedRelatedIndices,
   onToggleRelated,
   onToggleAllRelated,
+  relatedSubSeriesOverrides,
+  onChangeRelatedSubSeries,
 }) => {
   const [filter, setFilter] = useState<SectionFilter>({ kind: 'all' });
   const [collapsedExtras, setCollapsedExtras] = useState<Record<number, boolean>>({});
@@ -751,8 +755,11 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
                           !item.alreadyExists &&
                           (selectedRelatedIndices ? selectedRelatedIndices.has(item.index) : true);
                         return (
-                          <label
+                          <div
                             key={`${item.title}-${item.type}-${item.index}`}
+                            onClick={() => {
+                              if (!item.alreadyExists) onToggleRelated?.(item.index);
+                            }}
                             className={`rounded-xl border overflow-hidden shadow-2xs transition-colors block ${
                               item.alreadyExists
                                 ? 'border-zinc-200 bg-zinc-50/70 opacity-75 cursor-not-allowed'
@@ -775,6 +782,7 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
                                   type="checkbox"
                                   disabled={item.alreadyExists}
                                   checked={checked}
+                                  onClick={(e) => e.stopPropagation()}
                                   onChange={() => onToggleRelated?.(item.index)}
                                   className="rounded border-zinc-300 text-emerald-600 focus:ring-emerald-500 shrink-0 disabled:opacity-50"
                                 />
@@ -812,6 +820,42 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
                                   </span>
                                 )}
                               </div>
+                              <div
+                                className="flex items-center gap-1.5 flex-wrap pt-0.5"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <span className="text-[10px] font-medium text-zinc-500 shrink-0">
+                                  归入子系列
+                                </span>
+                                {item.alreadyExists ? (
+                                  <span className="px-1.5 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-[10px] text-zinc-600">
+                                    {(item.existingSubSeries !== undefined
+                                      ? item.existingSubSeries
+                                      : item.subSeries) || '无子系列'}
+                                  </span>
+                                ) : onChangeRelatedSubSeries ? (
+                                  <input
+                                    type="text"
+                                    value={
+                                      Object.prototype.hasOwnProperty.call(
+                                        relatedSubSeriesOverrides || {},
+                                        item.index
+                                      )
+                                        ? relatedSubSeriesOverrides![item.index]
+                                        : item.subSeries
+                                    }
+                                    onChange={(e) =>
+                                      onChangeRelatedSubSeries(item.index, e.target.value)
+                                    }
+                                    placeholder="如：正篇 / 外传（留空不分组）"
+                                    className="w-40 px-2 py-0.5 rounded border border-emerald-200 bg-emerald-50/40 text-[11px] text-zinc-800 focus:outline-none focus:border-emerald-500 focus:bg-white"
+                                  />
+                                ) : (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] text-emerald-700 font-medium">
+                                    {item.subSeries || '无子系列'}
+                                  </span>
+                                )}
+                              </div>
                               {item.note && (
                                 <p className="text-zinc-700 break-words">{item.note}</p>
                               )}
@@ -824,7 +868,7 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
                                 </p>
                               )}
                             </div>
-                          </label>
+                          </div>
                         );
                       })}
                     </div>

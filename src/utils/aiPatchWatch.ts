@@ -1,3 +1,4 @@
+import type { SeriesSource } from '../types';
 import type { AiPatchWatchConfig } from './aiConfig';
 import { buildAiPatchPreview, parseAiPatchJson } from './aiPatch';
 import { getTauriInvoke } from './links';
@@ -158,6 +159,7 @@ export function evaluatePatchDownloadCandidate(
     overwrite: boolean;
     exportedJsonSet: Set<string>;
     dismissedKeys: Set<string>;
+    existingSources?: ReadonlyArray<SeriesSource>;
   }
 ): MatchedPatchDownload | null {
   const key = `${candidate.path}::${candidate.modifiedMs}`;
@@ -238,7 +240,10 @@ export function evaluatePatchDownloadCandidate(
 
   let preview;
   try {
-    preview = buildAiPatchPreview(params.templateData, parsed, { overwrite: params.overwrite });
+    preview = buildAiPatchPreview(params.templateData, parsed, {
+      overwrite: params.overwrite,
+      existingSources: params.existingSources,
+    });
   } catch {
     return null;
   }
@@ -271,6 +276,7 @@ export async function scanMatchingPatchDownloads(params: {
   overwrite: boolean;
   exportedJsonSet: Set<string>;
   dismissedKeys: Set<string>;
+  existingSources?: ReadonlyArray<SeriesSource>;
 }): Promise<MatchedPatchDownload[]> {
   const invoke = getTauriInvoke();
   if (!invoke || params.dirs.length === 0) return [];

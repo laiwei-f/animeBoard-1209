@@ -7,6 +7,7 @@ interface AiPatchPreviewViewProps {
   overwrite: boolean;
   selectedRelatedIndices?: Set<number>;
   onToggleRelated?: (index: number) => void;
+  relatedSubSeriesOverrides?: Record<number, string>;
 }
 
 const KIND_STYLE: Record<AiPatchChangeKind, { label: string; className: string }> = {
@@ -80,6 +81,7 @@ export const AiPatchPreviewView: React.FC<AiPatchPreviewViewProps> = ({
   overwrite,
   selectedRelatedIndices,
   onToggleRelated,
+  relatedSubSeriesOverrides,
 }) => {
   if (preview.error) {
     return (
@@ -327,6 +329,19 @@ export const AiPatchPreviewView: React.FC<AiPatchPreviewViewProps> = ({
                       <span className="px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-700 text-[10px] font-medium">
                         {item.type}
                       </span>
+                      {(() => {
+                        const sub = Object.prototype.hasOwnProperty.call(
+                          relatedSubSeriesOverrides || {},
+                          item.index
+                        )
+                          ? relatedSubSeriesOverrides![item.index].trim()
+                          : item.subSeries;
+                        return sub ? (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-[10px] font-medium">
+                            {sub}
+                          </span>
+                        ) : null;
+                      })()}
                       <span className="font-semibold text-zinc-900">{item.title}</span>
                       <span className="text-zinc-500 font-mono-num">
                         {item.status} · {item.total}

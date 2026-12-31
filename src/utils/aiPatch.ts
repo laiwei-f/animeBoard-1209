@@ -37,6 +37,8 @@ export interface SourceAiPatchVolume {
 
 export interface SourceAiPatchRelatedSource {
   title: string;
+  subSeries?: string;
+  seriesName?: string;
   type: string;
   status: string;
   unit: string;
@@ -390,12 +392,23 @@ function normalizeSourceMatchKey(title: string): string {
 }
 
 function getSeriesParentKey(seriesName: string): string {
-  const parsed = parseSeriesLevels(seriesName || '').parent;
-  return normalizeSourceMatchKey(parsed || seriesName || '');
+  const raw = cleanStr(seriesName);
+  if (!raw) return '';
+  const parsed = parseSeriesLevels(raw).parent;
+  if (!parsed || parsed === '未指定系列') return '';
+  return normalizeSourceMatchKey(parsed);
+}
+
+function getSeriesParentName(seriesName: string): string {
+  const raw = cleanStr(seriesName);
+  if (!raw) return '';
+  const parsed = parseSeriesLevels(raw).parent;
+  return parsed && parsed !== '未指定系列' ? parsed : '';
 }
 
 interface ParsedRelatedSourceCandidate {
   title: string;
+  subSeries: string;
   seriesName: string;
   type: string;
   status: string;
@@ -407,6 +420,43 @@ interface ParsedRelatedSourceCandidate {
   volumes: VolumeItem[];
   alreadyExists: boolean;
   existingTitle?: string;
+  existingSubSeries?: string;
+}
+
+const SPINOFF_TITLE_RE = /外传|番外|衍生|外傳|if线|if篇|side\s*story|spin[\s-]*off|偶像|特别篇|前传|后传|小说化/i;
+
+function normalizeSubSeriesLabel(raw: string, parentName: string): string {
+  let s = cleanStr(raw).replace(/[\\／]+/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!s) return '';
+  if (parentName && s.toLowerCase().startsWith(`${parentName.toLowerCase()}/`)) {
+    s = s.slice(parentName.length + 1).trim();
+  } else if (s.includes('/')) {
+    const child = parseSeriesLevels(s).child;
+    if (child) s = child;
+  }
+  return s.replace(/^\/+|\/+$/g, '').trim();
+}
+
+function resolveRelatedSubSeries(
+  rec: Record<string, unknown>,
+  parentName: string,
+  seriesHasSubSeries: boolean,
+  title: string
+): string {
+  const explicit = normalizeSubSeriesLabel(cleanStr(rec.subSeries), parentName);
+  if (explicit) return explicit;
+  const fromSeries = cleanStr(rec.seriesName);
+  if (fromSeries && /[\\／/]/.test(fromSeries)) {
+    const child = normalizeSubSeriesLabel(fromSeries, parentName);
+    if (child) return child;
+  }
+  if (SPINOFF_TITLE_RE.test(title)) {
+    return '外传';
+  }
+  if (seriesHasSubSeries) {
+    return '正篇';
+  }
+  return '';
 }
 
 function parseRelatedSourcesFromPatch(
@@ -417,7 +467,16 @@ function parseRelatedSourcesFromPatch(
 ): ParsedRelatedSourceCandidate[] {
   const list = rawPatch.relatedSources;
   if (!Array.isArray(list) || list.length === 0) return [];
-  const parentKey = getSeriesParentKey(targetSeriesName);
+  const cleanTarget = cleanStr(targetSeriesName);
+  const targetLevels = cleanTarget ? parseSeriesLevels(cleanTarget) : { full: '', parent: '', child: '', hasChild: false };
+  const parentName = getSeriesParentName(cleanTarget);
+  const parentKey = getSeriesParentKey(parentName || cleanTarget);
+  const existingHasSubSeries =
+    Boolean(parentKey) &&
+    existingSources.some(
+      (s) => getSeriesParentKey(s.seriesName) === parentKey && parseSeriesLevels(s.seriesName).hasChild
+    );
+  const targetHasSubSeries = Boolean(targetLevels.child) || existingHasSubSeries;
   const seenKeys = new Set<string>();
   const results: ParsedRelatedSourceCandidate[] = [];
 
@@ -474,25 +533,28 @@ function parseRelatedSourcesFromPatch(
     }
 
     const mainVolLen = volumes.filter((v) => v.kind === '正卷').length;
+    const nonMainVolLen = volumes.length - mainVolLen;
     const totalRaw = Math.floor(Number(rec.total));
-    const total = Math.max(
-      mainVolLen,
-      Number.isFinite(totalRaw) && totalRaw >= 1 && totalRaw <= 500 ? totalRaw : 0
-    );
+    const parsedMainTotal =
+      Number.isFinite(totalRaw) && totalRaw >= 1 && totalRaw <= 500 ? totalRaw : 0;
+    const total = Math.max(mainVolLen, parsedMainTotal);
+    const resolvedTotal = total > 0 ? total : nonMainVolLen > 0 ? 0 : 1;
 
     // Check duplicate against current merged source and all existing sources in the same parent series
     let alreadyExists = false;
     let existingTitle: string | undefined;
+    let existingSubSeries: string | undefined;
     const currTitleKey = normalizeSourceMatchKey(currentSource.title || '');
     const currType = normalizeSourceType(currentSource.type) || currentSource.type || '';
     if (currTitleKey && currTitleKey === titleKey && (!currType || currType === type)) {
       alreadyExists = true;
       existingTitle = currentSource.title;
+      existingSubSeries = targetLevels.child || '';
     } else {
       const matched = existingSources.find((s) => {
         if (currentSource.id && s.id === currentSource.id) return false;
         const sParent = getSeriesParentKey(s.seriesName);
-        if (parentKey && sParent && sParent !== parentKey) return false;
+        if (!parentKey || !sParent || sParent !== parentKey) return false;
         const sKey = normalizeSourceMatchKey(s.title);
         if (!sKey || sKey !== titleKey) return false;
         const sType = normalizeSourceType(s.type) || s.type || '';
@@ -501,22 +563,32 @@ function parseRelatedSourcesFromPatch(
       if (matched) {
         alreadyExists = true;
         existingTitle = matched.title;
+        existingSubSeries = parseSeriesLevels(matched.seriesName).child || '';
       }
     }
 
+    const subSeries = resolveRelatedSubSeries(rec, parentName, targetHasSubSeries, title);
+    const resolvedSeriesName = subSeries
+      ? parentName
+        ? `${parentName}/${subSeries}`
+        : subSeries
+      : parentName || cleanTarget;
+
     results.push({
       title,
-      seriesName: targetSeriesName,
+      subSeries,
+      seriesName: resolvedSeriesName,
       type,
       status,
       unit,
       startVol,
-      total: total || 1,
+      total: resolvedTotal,
       note,
       links,
       volumes,
       alreadyExists,
       existingTitle,
+      existingSubSeries,
     });
   });
 
@@ -527,11 +599,14 @@ export function createRelatedSourcesFromPatch(
   rawPatch: Record<string, unknown>,
   mergedCurrent: SeriesSource,
   existingSources: ReadonlyArray<SeriesSource>,
-  selectedIndices?: ReadonlyArray<number>
+  selectedIndices?: ReadonlyArray<number>,
+  subSeriesOverrides?: Record<number, string>
 ): SeriesSource[] {
+  const baseSeriesName = cleanStr(mergedCurrent.seriesName) || cleanStr(rawPatch.seriesName);
+  const parentName = getSeriesParentName(baseSeriesName);
   const candidates = parseRelatedSourcesFromPatch(
     rawPatch,
-    mergedCurrent.seriesName || cleanStr(rawPatch.seriesName),
+    baseSeriesName,
     { id: mergedCurrent.id, title: mergedCurrent.title, type: mergedCurrent.type },
     existingSources
   );
@@ -543,16 +618,34 @@ export function createRelatedSourcesFromPatch(
   candidates.forEach((c, idx) => {
     if (c.alreadyExists) return;
     if (selectedSet !== null && !selectedSet.has(idx)) return;
+    const overrideRaw =
+      subSeriesOverrides && Object.prototype.hasOwnProperty.call(subSeriesOverrides, idx)
+        ? subSeriesOverrides[idx]
+        : undefined;
+    const finalSubSeries =
+      overrideRaw !== undefined
+        ? normalizeSubSeriesLabel(overrideRaw, parentName)
+        : c.subSeries;
+    const finalSeriesName = finalSubSeries
+      ? parentName
+        ? `${parentName}/${finalSubSeries}`
+        : finalSubSeries
+      : parentName || c.seriesName;
     const totalByKind: Record<string, number> = {};
     if (c.total > 0) totalByKind['正卷'] = c.total;
+    const watchedByKind: Record<string, number> = {};
+    if (c.total > 0) watchedByKind['正卷'] = 0;
     VOL_KINDS.forEach((k) => {
       if (k === '正卷') return;
       const cnt = c.volumes.filter((v) => v.kind === k).length;
-      if (cnt > 0) totalByKind[k] = cnt;
+      if (cnt > 0) {
+        totalByKind[k] = cnt;
+        watchedByKind[k] = 0;
+      }
     });
     created.push({
       id: `src-${now}-${idx}-${Math.floor(Math.random() * 1000)}`,
-      seriesName: c.seriesName,
+      seriesName: finalSeriesName,
       type: c.type,
       title: c.title,
       status: c.status,
@@ -561,7 +654,7 @@ export function createRelatedSourcesFromPatch(
       total: c.total,
       watched: 0,
       totalByKind,
-      watchedByKind: { 正卷: 0 },
+      watchedByKind,
       note: c.note,
       links: c.links,
       volumes: c.volumes,
@@ -630,16 +723,34 @@ export function buildSourceAiPatch(
   );
 
   const templateUnit = (src.unit || '卷').trim() || '卷';
-  const siblingList = (() => {
+  const siblingInfo = (() => {
     const all = options?.existingSources;
     if (!all || all.length === 0) return '';
     const parentKey = getSeriesParentKey(src.seriesName);
     if (!parentKey) return '';
-    const siblings = all
-      .filter((s) => s.id !== src.id && s.title?.trim() && getSeriesParentKey(s.seriesName) === parentKey)
+    const sameParent = all.filter((s) => getSeriesParentKey(s.seriesName) === parentKey);
+    const existingSubs = Array.from(
+      new Set(
+        sameParent
+          .map((s) => parseSeriesLevels(s.seriesName).child)
+          .filter(Boolean)
+      )
+    );
+    const siblings = sameParent
+      .filter((s) => s.id !== src.id && s.title?.trim())
       .slice(0, 12)
-      .map((s) => `${s.title.trim()}(${s.type || '未知'})`);
-    return siblings.length > 0 ? `；当前书架同系列已有：${siblings.join('、')}（无需在 relatedSources 重复列出）` : '';
+      .map((s) => {
+        const sub = parseSeriesLevels(s.seriesName).child;
+        return `${s.title.trim()}(${s.type || '未知'}${sub ? `·${sub}` : ''})`;
+      });
+    const parts: string[] = [];
+    if (existingSubs.length > 0) {
+      parts.push(`已有子系列：${existingSubs.join('、')}（请优先复用）`);
+    }
+    if (siblings.length > 0) {
+      parts.push(`当前书架同系列已有：${siblings.join('、')}（无需在 relatedSources 重复列出）`);
+    }
+    return parts.length > 0 ? `；${parts.join('；')}` : '';
   })();
 
   const unitGuide = hasPopulatedVolumes
@@ -648,7 +759,7 @@ export function buildSourceAiPatch(
 
   return {
     _block: 'series_source_patch',
-    _guide: `请先联网核实该作品所属系列的全部主要原作载体（例如连载漫画、官方轻小说、外传漫画、独立续作、剧场版小说化等）以及当前条目的【最新已发布总数（total）】与【最新连载状态（status：连载中 / 已完结）】，再补全此 JSON 的空缺字段并【仅返回合法的 JSON】。规则：1) 不要修改 _block、_patchToken（若有）、sourceId，也不要改动已有项的 kind 和 volNo，${unitGuide}；2) 若实际已发布的正篇条目多于模板 volumes 中的正篇数量，必须把 total 更新为最新已发布总数，并在 volumes 末尾按连续 volNo 一次性追加补齐全部后续已发布条目（严禁停在模板原有数量，也严禁回复"如需后续请再发模板"）；3) volumes 中每一条都必须逐项填写 name、date 和 intro，不要只填日期或省略后续（数量超过 15 条时请把每条 intro 精简为 1 句中文以确保全部一次性填完）；4) name 填写官方中文标题/副标题（若无独立副标题，请填写核心篇章名或主标题，如不确定再留空 ""）；5) date 填写发售日期（若 unit 为「话/章」，填写发布/刊载日期，支持 YYYY-MM-DD、YYYY-MM 或 YYYY）；6) intro 填写简洁中文剧情简介；7) note 填写作品简介/备注，startVol 为起始号（默认1）；8) 不要把另一部独立书名或另一载体的作品混入当前 volumes，而是将同系列的其他独立原作（如除当前主载体外的轻小说、外传漫画、续作、小说化等）逐部放入 relatedSources 数组，每项含 title、type（轻小说/小说/漫画/游戏/真人影视剧）、status（连载中/已完结）、unit（卷/话/章）、total、note、links（全 1~5 条的短篇可一并填 volumes 明细，长篇可留空 volumes: [] 以避免 JSON 截断）${siblingList}；若该系列确实只有当前这一部原作，relatedSources 留空 []；links 为 [{"label":"名称","url":"网址"}]；如完全查不到请留空 ""，不要编造。`,
+    _guide: `请先联网核实该作品所属系列的全部主要原作载体（例如连载漫画、官方轻小说、外传漫画、独立续作、剧场版小说化等）以及当前条目的【最新已发布总数（total）】与【最新连载状态（status：连载中 / 已完结）】，再补全此 JSON 的空缺字段并【仅返回合法的 JSON】。规则：1) 不要修改 _block、_patchToken（若有）、sourceId，也不要改动已有项的 kind 和 volNo，${unitGuide}；2) 若实际已发布的正篇条目多于模板 volumes 中的正篇数量，必须把 total 更新为最新已发布总数，并在 volumes 末尾按连续 volNo 一次性追加补齐全部后续已发布条目（严禁停在模板原有数量，也严禁回复"如需后续请再发模板"）；3) volumes 中每一条都必须逐项填写 name、date 和 intro，不要只填日期或省略后续（数量超过 15 条时请把每条 intro 精简为 1 句中文以确保全部一次性填完）；4) name 填写官方中文标题/副标题（若无独立副标题，请填写核心篇章名或主标题，如不确定再留空 ""）；5) date 填写发售日期（若 unit 为「话/章」，填写发布/刊载日期，支持 YYYY-MM-DD、YYYY-MM 或 YYYY）；6) intro 填写简洁中文剧情简介；7) note 填写作品简介/备注，startVol 为起始号（默认1）；8) 不要把另一部独立书名或另一载体的作品混入当前 volumes，而是将同系列的其他独立原作（如除当前主载体外的轻小说、外传漫画、续作、小说化等）逐部放入 relatedSources 数组，每项含 title、subSeries（子系列分类名，如 "正篇" / "外传" / "衍生" / "小说化"，请尽量与书架已有子系列命名一致）、type（轻小说/小说/漫画/游戏/真人影视剧）、status（连载中/已完结）、unit（卷/话/章）、total、note、links（全 1~5 条的短篇可一并填 volumes 明细，长篇可留空 volumes: [] 以避免 JSON 截断）${siblingInfo}；若该系列确实只有当前这一部原作，relatedSources 留空 []；links 为 [{"label":"名称","url":"网址"}]；如完全查不到请留空 ""，不要编造。`,
     sourceId: src.id,
     seriesName: src.seriesName || '',
     title: src.title || '',
@@ -1125,6 +1236,13 @@ function inferStartEpFromText(
   rawPatch: Record<string, unknown>,
   expectedTotalEp: number | null
 ): number | null {
+  const titleText = [cleanStr(rawPatch.title), cleanStr(rawPatch.seriesPartLabel)]
+    .filter(Boolean)
+    .join(' ');
+  const looksLikePart2 =
+    /part\s*2|cour\s*2|2nd\s*cour|第\s*[2二]\s*(?:部分|季度|期|半)|下半|后半|续播/i.test(
+      titleText
+    );
   const texts = [
     cleanStr(rawPatch.storyTimelineDesc),
     cleanStr(rawPatch.seriesPartLabel),
@@ -1137,6 +1255,18 @@ function inferStartEpFromText(
   for (const text of texts) {
     let m: RegExpExecArray | null;
     rangeRe.lastIndex = 0;
+    const isDesc = text === cleanStr(rawPatch.storyTimelineDesc);
+    if (isDesc && !looksLikePart2 && expectedTotalEp !== null) {
+      let hasFromOneMatch = false;
+      while ((m = rangeRe.exec(text)) !== null) {
+        if (Number(m[1]) === 1 && Number(m[2]) - Number(m[1]) + 1 === expectedTotalEp) {
+          hasFromOneMatch = true;
+          break;
+        }
+      }
+      if (hasFromOneMatch) continue;
+      rangeRe.lastIndex = 0;
+    }
     while ((m = rangeRe.exec(text)) !== null) {
       const s = Number(m[1]);
       const e = Number(m[2]);
@@ -1448,8 +1578,23 @@ export function computeAnimeAiPatchMerge(
     });
 
     if (epUpdated > 0) {
-      nextEps.sort((a, b) => a.epNo - b.epNo);
-      out.episodes = nextEps;
+      const prunedEps =
+        startEpChanged && Math.max(1, Math.floor(Number(curr.startEp) || 1)) === 1 && nextStartEp > 1
+          ? nextEps.filter((ep) => {
+              if (ep.epNo >= nextStartEp) return true;
+              const hasContent =
+                Boolean((ep.title || '').trim()) ||
+                Boolean((ep.intro || '').trim()) ||
+                (Array.isArray(ep.links) && ep.links.length > 0) ||
+                (Array.isArray(ep.notes) && ep.notes.length > 0) ||
+                (Array.isArray(ep.marks) && ep.marks.length > 0) ||
+                (Array.isArray(ep.markPoints) && ep.markPoints.length > 0) ||
+                Boolean((ep.markNote || '').trim());
+              return hasContent;
+            })
+          : nextEps;
+      prunedEps.sort((a, b) => a.epNo - b.epNo);
+      out.episodes = prunedEps;
     }
   }
 
@@ -1924,6 +2069,7 @@ export interface AiPatchVolumeDiff {
 export interface AiPatchRelatedSourceDiff {
   index: number;
   title: string;
+  subSeries: string;
   seriesName: string;
   type: string;
   status: string;
@@ -1934,6 +2080,7 @@ export interface AiPatchRelatedSourceDiff {
   volumesCount: number;
   alreadyExists: boolean;
   existingTitle?: string;
+  existingSubSeries?: string;
 }
 
 export interface AiPatchPreview {
@@ -2245,6 +2392,7 @@ export function buildAiPatchPreview(
     ).map((c, index) => ({
       index,
       title: c.title,
+      subSeries: c.subSeries,
       seriesName: c.seriesName,
       type: c.type,
       status: c.status,
@@ -2255,6 +2403,7 @@ export function buildAiPatchPreview(
       volumesCount: c.volumes.length,
       alreadyExists: c.alreadyExists,
       existingTitle: c.existingTitle,
+      existingSubSeries: c.existingSubSeries,
     }));
     const newRelatedCount = relatedSources.filter((r) => !r.alreadyExists).length;
 

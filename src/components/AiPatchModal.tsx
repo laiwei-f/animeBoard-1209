@@ -76,7 +76,11 @@ interface AiPatchModalProps {
   existingSources?: ReadonlyArray<SeriesSource>;
   onApplyPatch: (
     parsed: Record<string, unknown>,
-    options: { overwrite: boolean; selectedRelatedIndices?: number[] }
+    options: {
+      overwrite: boolean;
+      selectedRelatedIndices?: number[];
+      relatedSubSeriesOverrides?: Record<number, string>;
+    }
   ) => string;
   saveHint?: string;
 }
@@ -125,6 +129,7 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
   const [watchHint, setWatchHint] = useState('');
   const [watchError, setWatchError] = useState('');
   const [selectedRelatedIndices, setSelectedRelatedIndices] = useState<Set<number>>(new Set());
+  const [relatedSubSeriesOverrides, setRelatedSubSeriesOverrides] = useState<Record<number, string>>({});
   const [detectedMatches, setDetectedMatches] = useState<MatchedPatchDownload[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const downloadTimerRef = useRef<number | null>(null);
@@ -237,10 +242,19 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
     }
   }, [pasteText, templateData, overwrite, existingSources]);
 
-  const relatedPreviewKey = useMemo(() => {
+  const relatedIdentityKey = useMemo(() => {
     const list = parsedPreview.preview?.relatedSources || [];
-    return list.map((r) => `${r.index}:${r.title}:${r.type}:${r.alreadyExists ? 1 : 0}`).join('|');
+    return list.map((r) => `${r.index}:${r.title}:${r.type}`).join('|');
   }, [parsedPreview.preview?.relatedSources]);
+
+  const relatedExistsKey = useMemo(() => {
+    const list = parsedPreview.preview?.relatedSources || [];
+    return list.map((r) => `${r.index}:${r.alreadyExists ? 1 : 0}`).join('|');
+  }, [parsedPreview.preview?.relatedSources]);
+
+  useEffect(() => {
+    setRelatedSubSeriesOverrides({});
+  }, [relatedIdentityKey]);
 
   useEffect(() => {
     const list = parsedPreview.preview?.relatedSources || [];
@@ -249,7 +263,11 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
       if (!item.alreadyExists) next.add(item.index);
     });
     setSelectedRelatedIndices(next);
-  }, [relatedPreviewKey]);
+  }, [relatedIdentityKey, relatedExistsKey]);
+
+  const handleChangeRelatedSubSeries = (index: number, nextSubSeries: string) => {
+    setRelatedSubSeriesOverrides((prev) => ({ ...prev, [index]: nextSubSeries }));
+  };
 
   const handleToggleRelated = (index: number) => {
     setSelectedRelatedIndices((prev) => {
@@ -301,6 +319,7 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
         overwrite,
         exportedJsonSet: exportedJsonSetRef.current,
         dismissedKeys: dismissedKeysRef.current,
+        existingSources,
       });
       setDetectedMatches(hits);
       if (mode === 'manual') {
@@ -338,6 +357,7 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
         overwrite,
         exportedJsonSet: exportedJsonSetRef.current,
         dismissedKeys: dismissedKeysRef.current,
+        existingSources,
       });
       if (hit) {
         incomingMatches.push({
@@ -756,6 +776,7 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
       onApplyPatch(parsed, {
         overwrite,
         selectedRelatedIndices: Array.from(selectedRelatedIndices),
+        relatedSubSeriesOverrides,
       });
       onClose();
     } catch (err) {
@@ -1411,6 +1432,7 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
                   overwrite={overwrite}
                   selectedRelatedIndices={selectedRelatedIndices}
                   onToggleRelated={handleToggleRelated}
+                  relatedSubSeriesOverrides={relatedSubSeriesOverrides}
                 />
               ) : (
                 <textarea
@@ -1507,6 +1529,8 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
           selectedRelatedIndices={selectedRelatedIndices}
           onToggleRelated={handleToggleRelated}
           onToggleAllRelated={handleToggleAllRelated}
+          relatedSubSeriesOverrides={relatedSubSeriesOverrides}
+          onChangeRelatedSubSeries={handleChangeRelatedSubSeries}
         />
       )}
     </div>

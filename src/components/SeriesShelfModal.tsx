@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronRight,
   Columns3,
+  GripVertical,
   Layers,
   Pencil,
   Plus,
@@ -104,10 +105,11 @@ interface SeriesShelfModalProps {
   onToggleVolumeRead: (srcId: string, kind: VolKind, volNo: number) => void;
   onAddVolumeNote: (srcId: string, kind: VolKind, volNo: number, noteText: string) => void;
   onDeleteVolumeNote: (srcId: string, kind: VolKind, volNo: number, noteIdx: number) => void;
-  onMoveSource: (srcId: string, dir: -1 | 1) => void;
+  onMoveSource: (srcId: string, dir: -1 | 1, sameSubSeriesOnly?: boolean) => void;
+  onReorderSource?: (srcId: string, targetId: string) => void;
   onOpenEditor: (seriesScope: string | null, editSourceId: string | null) => void;
   onUpdateSource: (updated: SeriesSource) => void;
-  onApplySourceAiBatch?: (updated: SeriesSource | null, added: SeriesSource[]) => void;
+  onApplySourceAiBatch?: (updated: SeriesSource | null, added: SeriesSource[], anchorSourceId?: string) => void;
   onFilterBoardBySeries: (seriesName: string) => void;
   onJumpAnimeOnBoard: (animeId: string) => void;
   onToast: (msg: string) => void;
@@ -145,6 +147,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
   onAddVolumeNote,
   onDeleteVolumeNote,
   onMoveSource,
+  onReorderSource,
   onOpenEditor,
   onUpdateSource,
   onApplySourceAiBatch,
@@ -162,6 +165,10 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
   const [previewExtraIdx, setPreviewExtraIdx] = useState<number | null>(null);
   const [previewScope, setPreviewScope] = useState<'all' | 'main'>('all');
   const [aiPatchOpen, setAiPatchOpen] = useState(false);
+  const [draggingSiblingId, setDraggingSiblingId] = useState<string | null>(null);
+  const [dragOverSiblingId, setDragOverSiblingId] = useState<string | null>(null);
+  const [draggingCard, setDraggingCard] = useState<{ id: string; groupKey: string } | null>(null);
+  const [dragOverCardId, setDragOverCardId] = useState<string | null>(null);
 
   useEffect(() => {
     try {
@@ -565,7 +572,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                             )}
 
                             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                              {srcs.map((src) => {
+                              {srcs.map((src, srcIdxInSub) => {
                                 const w = srcTotalWatched(src);
                                 const tot = srcTotalCount(src);
                                 const pct = tot > 0 ? Math.min(100, Math.round((w / tot) * 100)) : 0;
@@ -574,23 +581,89 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                                 const srcCmpKey = `src:${src.id}`;
                                 const isSrcCmp = compareKeys.includes(srcCmpKey);
                                 const volSum = volumeSummaryText(src.volumes);
+                                const cardGroupKey = `${pg.parent}::${childKey}`;
+                                const canDragCard = srcs.length > 1 && Boolean(onReorderSource);
+                                const isDraggingCard = draggingCard?.id === src.id;
+                                const isDragOverCard =
+                                  dragOverCardId === src.id &&
+                                  draggingCard !== null &&
+                                  draggingCard.groupKey === cardGroupKey &&
+                                  draggingCard.id !== src.id;
 
                                 return (
                                   <div
                                     key={src.id}
+                                    draggable={canDragCard}
+                                    onDragStart={(e) => {
+                                      if (!canDragCard || !onReorderSource) return;
+                                      setDraggingCard({ id: src.id, groupKey: cardGroupKey });
+                                      e.dataTransfer.effectAllowed = 'move';
+                                      e.dataTransfer.setData('text/plain', src.id);
+                                    }}
+                                    onDragOver={(e) => {
+                                      if (
+                                        !draggingCard ||
+                                        draggingCard.groupKey !== cardGroupKey ||
+                                        draggingCard.id === src.id ||
+                                        !onReorderSource
+                                      ) {
+                                        return;
+                                      }
+                                      e.preventDefault();
+                                      e.dataTransfer.dropEffect = 'move';
+                                      if (dragOverCardId !== src.id) setDragOverCardId(src.id);
+                                    }}
+                                    onDragLeave={(e) => {
+                                      const related = e.relatedTarget as Node | null;
+                                      if (related && e.currentTarget.contains(related)) return;
+                                      if (dragOverCardId === src.id) setDragOverCardId(null);
+                                    }}
+                                    onDrop={(e) => {
+                                      if (
+                                        !draggingCard ||
+                                        draggingCard.groupKey !== cardGroupKey ||
+                                        !onReorderSource
+                                      ) {
+                                        return;
+                                      }
+                                      e.preventDefault();
+                                      const fromId = draggingCard.id;
+                                      setDraggingCard(null);
+                                      setDragOverCardId(null);
+                                      if (fromId && fromId !== src.id) {
+                                        onReorderSource(fromId, src.id);
+                                      }
+                                    }}
+                                    onDragEnd={() => {
+                                      setDraggingCard(null);
+                                      setDragOverCardId(null);
+                                    }}
                                     onClick={() => setDetailSourceId(src.id)}
                                     style={{
                                       backgroundColor: theme.cardBg,
-                                      borderColor: theme.cardBorder,
-                                      boxShadow:
-                                        'inset 0 1px 0 rgba(255,255,255,0.9), 0 2px 10px -4px rgba(15,23,42,0.06)',
+                                      borderColor: isDragOverCard ? theme.accent : theme.cardBorder,
+                                      boxShadow: isDragOverCard
+                                        ? `0 0 0 2px ${theme.accent}44, 0 8px 20px -6px rgba(15,23,42,0.16)`
+                                        : 'inset 0 1px 0 rgba(255,255,255,0.9), 0 2px 10px -4px rgba(15,23,42,0.06)',
                                     }}
-                                    className="border rounded-xl p-4 flex flex-col justify-between gap-3 cursor-pointer transition-all hover:shadow-md hover:-translate-y-0.5"
+                                    className={`group border rounded-xl p-4 flex flex-col justify-between gap-3 cursor-pointer transition-all hover:shadow-md hover:-translate-y-0.5 ${
+                                      isDraggingCard ? 'opacity-45 scale-[0.98]' : ''
+                                    }`}
                                   >
                                     <div className="space-y-1.5">
                                       <div className="flex items-start justify-between gap-2">
-                                        <div className="font-semibold text-sm text-zinc-900 leading-snug">
-                                          {src.title}
+                                        <div className="flex items-start gap-1 min-w-0">
+                                          {canDragCard && (
+                                            <span
+                                              className="mt-0.5 -ml-1 shrink-0 cursor-grab active:cursor-grabbing text-zinc-300 group-hover:text-zinc-500 transition-colors"
+                                              title="拖动卡片调整顺序"
+                                            >
+                                              <GripVertical className="w-3.5 h-3.5" />
+                                            </span>
+                                          )}
+                                          <div className="font-semibold text-sm text-zinc-900 leading-snug">
+                                            {src.title}
+                                          </div>
                                         </div>
                                         <span
                                           style={{ backgroundColor: theme.badgeBg, color: theme.badgeText }}
@@ -686,17 +759,19 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                                           </button>
                                           <button
                                             type="button"
-                                            onClick={() => onMoveSource(src.id, -1)}
-                                            className="p-1 text-zinc-400 hover:text-zinc-800"
-                                            title="同系上移"
+                                            disabled={srcIdxInSub === 0}
+                                            onClick={() => onMoveSource(src.id, -1, true)}
+                                            className="p-1 text-zinc-400 hover:text-zinc-800 disabled:opacity-25 disabled:pointer-events-none"
+                                            title="子系列内上移"
                                           >
                                             <ArrowUp className="w-3 h-3" />
                                           </button>
                                           <button
                                             type="button"
-                                            onClick={() => onMoveSource(src.id, 1)}
-                                            className="p-1 text-zinc-400 hover:text-zinc-800"
-                                            title="同系下移"
+                                            disabled={srcIdxInSub === srcs.length - 1}
+                                            onClick={() => onMoveSource(src.id, 1, true)}
+                                            className="p-1 text-zinc-400 hover:text-zinc-800 disabled:opacity-25 disabled:pointer-events-none"
+                                            title="子系列内下移"
                                           >
                                             <ArrowDown className="w-3 h-3" />
                                           </button>
@@ -885,7 +960,12 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                         <button
                           type="button"
                           disabled={detailSourceIdx <= 0}
-                          onClick={() => setDetailSourceId(detailSeriesSources[detailSourceIdx - 1].id)}
+                          onClick={() => {
+                            setDetailSourceId(detailSeriesSources[detailSourceIdx - 1].id);
+                            setPreviewAnimeId(null);
+                            setPreviewExtraIdx(null);
+                            setPreviewScope('all');
+                          }}
                           className="p-1.5 bg-white/85 border border-white/90 rounded-lg text-zinc-600 hover:bg-white disabled:opacity-30 shadow-xs"
                           title="同系上一部"
                         >
@@ -894,7 +974,12 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                         <button
                           type="button"
                           disabled={detailSourceIdx >= detailSeriesSources.length - 1}
-                          onClick={() => setDetailSourceId(detailSeriesSources[detailSourceIdx + 1].id)}
+                          onClick={() => {
+                            setDetailSourceId(detailSeriesSources[detailSourceIdx + 1].id);
+                            setPreviewAnimeId(null);
+                            setPreviewExtraIdx(null);
+                            setPreviewScope('all');
+                          }}
                           className="p-1.5 bg-white/85 border border-white/90 rounded-lg text-zinc-600 hover:bg-white disabled:opacity-30 shadow-xs"
                           title="同系下一部"
                         >
@@ -956,7 +1041,11 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                               <button
                                 key={a.id}
                                 type="button"
-                                onClick={() => setPreviewAnimeId(isSelected ? null : a.id)}
+                                onClick={() => {
+                                  setPreviewAnimeId(isSelected ? null : a.id);
+                                  setPreviewExtraIdx(null);
+                                  setPreviewScope('all');
+                                }}
                                 className={`w-full text-left p-2.5 rounded-lg border transition-all ${
                                   isSelected
                                     ? 'bg-gradient-to-r from-sky-600 to-indigo-600 border-sky-600 text-white shadow-sm'
@@ -1006,32 +1095,121 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                       </div>
 
                       <div className="space-y-1.5">
-                        {detailSeriesSources.map((s) => {
+                        {detailSeriesSources.map((s, sIdx) => {
                           const isCurrent = s.id === detailSource.id;
+                          const subLabel = parseSeriesLevels(s.seriesName).child;
+                          const isDragging = draggingSiblingId === s.id;
+                          const isDragOver =
+                            dragOverSiblingId === s.id &&
+                            draggingSiblingId !== null &&
+                            draggingSiblingId !== s.id;
+                          const canReorder = detailSeriesSources.length > 1;
                           return (
-                            <button
+                            <div
                               key={s.id}
-                              type="button"
+                              draggable={canReorder && Boolean(onReorderSource)}
+                              onDragStart={(e) => {
+                                if (!canReorder || !onReorderSource) return;
+                                setDraggingSiblingId(s.id);
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData('text/plain', s.id);
+                              }}
+                              onDragOver={(e) => {
+                                if (!draggingSiblingId || draggingSiblingId === s.id || !onReorderSource) {
+                                  return;
+                                }
+                                e.preventDefault();
+                                e.dataTransfer.dropEffect = 'move';
+                                if (dragOverSiblingId !== s.id) setDragOverSiblingId(s.id);
+                              }}
+                              onDragLeave={() => {
+                                if (dragOverSiblingId === s.id) setDragOverSiblingId(null);
+                              }}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                const fromId = draggingSiblingId || e.dataTransfer.getData('text/plain');
+                                setDraggingSiblingId(null);
+                                setDragOverSiblingId(null);
+                                if (fromId && fromId !== s.id && onReorderSource) {
+                                  onReorderSource(fromId, s.id);
+                                }
+                              }}
+                              onDragEnd={() => {
+                                setDraggingSiblingId(null);
+                                setDragOverSiblingId(null);
+                              }}
                               onClick={() => {
                                 setDetailSourceId(s.id);
                                 setPreviewAnimeId(null);
+                                setPreviewExtraIdx(null);
+                                setPreviewScope('all');
                               }}
-                              className={`w-full text-left px-2.5 py-2 rounded-lg border text-xs transition-all ${
+                              className={`group flex items-center gap-1.5 w-full text-left px-2 py-2 rounded-lg border text-xs transition-all cursor-pointer select-none ${
                                 isCurrent
                                   ? 'bg-gradient-to-r from-amber-600 to-orange-600 border-amber-600 text-white font-medium shadow-sm'
                                   : 'bg-white/85 border-amber-200/70 text-zinc-800 hover:bg-white hover:border-amber-400'
+                              } ${isDragging ? 'opacity-45' : ''} ${
+                                isDragOver ? 'ring-2 ring-amber-500 border-amber-500' : ''
                               }`}
                             >
-                              <div className="truncate">{s.title}</div>
-                              <div
-                                className={`text-[10px] font-mono-num mt-0.5 ${
-                                  isCurrent ? 'text-amber-100' : 'text-amber-800/75'
-                                }`}
-                              >
-                                {s.type} · {srcTotalWatched(s)}/{srcTotalCount(s)}
-                                {s.unit}
+                              {canReorder && onReorderSource && (
+                                <span
+                                  className={`shrink-0 cursor-grab active:cursor-grabbing ${
+                                    isCurrent
+                                      ? 'text-amber-100/80'
+                                      : 'text-amber-400/80 group-hover:text-amber-600'
+                                  }`}
+                                  title="拖动调整顺序"
+                                >
+                                  <GripVertical className="w-3.5 h-3.5" />
+                                </span>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate">{s.title}</div>
+                                <div
+                                  className={`text-[10px] font-mono-num mt-0.5 truncate ${
+                                    isCurrent ? 'text-amber-100' : 'text-amber-800/75'
+                                  }`}
+                                >
+                                  {subLabel ? `${subLabel} · ` : ''}
+                                  {s.type} · {srcTotalWatched(s)}/{srcTotalCount(s)}
+                                  {s.unit}
+                                </div>
                               </div>
-                            </button>
+                              {canReorder && (
+                                <div
+                                  className="flex flex-col shrink-0 opacity-75 group-hover:opacity-100"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    disabled={sIdx === 0}
+                                    onClick={() => onMoveSource(s.id, -1, false)}
+                                    className={`p-0.5 rounded disabled:opacity-25 ${
+                                      isCurrent
+                                        ? 'hover:bg-white/20 text-white'
+                                        : 'hover:bg-amber-100 text-amber-700'
+                                    }`}
+                                    title="上移"
+                                  >
+                                    <ArrowUp className="w-2.5 h-2.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={sIdx === detailSeriesSources.length - 1}
+                                    onClick={() => onMoveSource(s.id, 1, false)}
+                                    className={`p-0.5 rounded disabled:opacity-25 ${
+                                      isCurrent
+                                        ? 'hover:bg-white/20 text-white'
+                                        : 'hover:bg-amber-100 text-amber-700'
+                                    }`}
+                                    title="下移"
+                                  >
+                                    <ArrowDown className="w-2.5 h-2.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           );
                         })}
                         {detailSeriesSources.length <= 1 && (
@@ -1433,11 +1611,16 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                     parsed,
                     res.next,
                     seriesSources,
-                    opts.selectedRelatedIndices
+                    opts.selectedRelatedIndices,
+                    opts.relatedSubSeriesOverrides
                   );
                   if (res.changedCount > 0 || created.length > 0) {
                     if (onApplySourceAiBatch) {
-                      onApplySourceAiBatch(res.changedCount > 0 ? res.next : null, created);
+                      onApplySourceAiBatch(
+                        res.changedCount > 0 ? res.next : null,
+                        created,
+                        detailSource.id
+                      );
                     } else if (res.changedCount > 0) {
                       onUpdateSource(res.next);
                     }

@@ -1335,18 +1335,39 @@ export default function App() {
     commitStore(animeList, nextSources, calendarEvents);
   };
 
-  const handleMoveSource = (srcId: string, dir: -1 | 1) => {
+  const handleMoveSource = (srcId: string, dir: -1 | 1, sameSubSeriesOnly = false) => {
     const idx = seriesSources.findIndex((s) => s.id === srcId);
     if (idx < 0) return;
-    const curParent = parseSeriesLevels(seriesSources[idx].seriesName).parent;
+    const curLevels = parseSeriesLevels(seriesSources[idx].seriesName);
     let swapIdx = idx + dir;
     while (swapIdx >= 0 && swapIdx < seriesSources.length) {
-      if (parseSeriesLevels(seriesSources[swapIdx].seriesName).parent === curParent) break;
+      const candLevels = parseSeriesLevels(seriesSources[swapIdx].seriesName);
+      const matches = sameSubSeriesOnly
+        ? candLevels.parent === curLevels.parent && candLevels.child === curLevels.child
+        : candLevels.parent === curLevels.parent;
+      if (matches) break;
       swapIdx += dir;
     }
     if (swapIdx < 0 || swapIdx >= seriesSources.length) return;
     const copy = [...seriesSources];
     [copy[idx], copy[swapIdx]] = [copy[swapIdx], copy[idx]];
+    commitStore(animeList, copy, calendarEvents);
+  };
+
+  const handleReorderSource = (srcId: string, targetId: string) => {
+    if (srcId === targetId) return;
+    const fromIdx = seriesSources.findIndex((s) => s.id === srcId);
+    const toIdx = seriesSources.findIndex((s) => s.id === targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    if (
+      parseSeriesLevels(seriesSources[fromIdx].seriesName).parent !==
+      parseSeriesLevels(seriesSources[toIdx].seriesName).parent
+    ) {
+      return;
+    }
+    const copy = [...seriesSources];
+    const [moved] = copy.splice(fromIdx, 1);
+    copy.splice(toIdx, 0, moved);
     commitStore(animeList, copy, calendarEvents);
   };
 
@@ -3570,6 +3591,7 @@ export default function App() {
           onAddVolumeNote={handleAddVolumeNote}
           onDeleteVolumeNote={handleDeleteVolumeNote}
           onMoveSource={handleMoveSource}
+          onReorderSource={handleReorderSource}
           onOpenEditor={(seriesScope, editSourceId) =>
             setSourceEditorState({ open: true, seriesScope, editSourceId })
           }
@@ -3580,12 +3602,12 @@ export default function App() {
               calendarEvents
             )
           }
-          onApplySourceAiBatch={(updated, added) => {
+          onApplySourceAiBatch={(updated, added, anchorSourceId) => {
             const nextSources = seriesSources.map((s) =>
               updated && s.id === updated.id ? updated : s
             );
             if (added.length > 0) {
-              const targetId = updated?.id;
+              const targetId = updated?.id || anchorSourceId;
               const idx = targetId ? nextSources.findIndex((s) => s.id === targetId) : -1;
               if (idx >= 0) {
                 nextSources.splice(idx + 1, 0, ...added);
