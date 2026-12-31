@@ -56,6 +56,7 @@ import {
   isVolEntryPicked,
   normalizeStartVol,
   normalizeVolumes,
+  parseSeriesLevels,
   SOURCE_TYPES,
   SOURCE_UNITS,
   toggleVolEntryPick,
@@ -769,14 +770,35 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                     className="w-full px-2.5 py-1.5 border border-zinc-200 rounded-lg bg-white focus:outline-none focus:border-indigo-400"
                   >
                     <option value="">（无母作 / 系列根节点）</option>
-                    {animeList
-                      .filter((a) => a.id !== editId)
-                      .map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.seriesName ? `[${a.seriesName}] ` : ''}
-                          {a.title}
-                        </option>
-                      ))}
+                    {(() => {
+                      const currTrimmed = seriesName.trim();
+                      const currParentKey = currTrimmed
+                        ? parseSeriesLevels(currTrimmed).parent.toLowerCase()
+                        : '';
+                      const candidates = animeList.filter((a) => {
+                        if (a.id === editId) return false;
+                        if (parentAnimeId && a.id === parentAnimeId) return true;
+                        if (!currParentKey) return false;
+                        const candTrimmed = (a.seriesName || '').trim();
+                        if (!candTrimmed) return false;
+                        return parseSeriesLevels(candTrimmed).parent.toLowerCase() === currParentKey;
+                      });
+                      return (
+                        <>
+                          {!currParentKey && (
+                            <option value="" disabled>
+                              请先填写「所属系列」以筛选同系作品
+                            </option>
+                          )}
+                          {candidates.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.seriesName ? `[${a.seriesName}] ` : ''}
+                              {a.title}
+                            </option>
+                          ))}
+                        </>
+                      );
+                    })()}
                   </select>
                 </label>
                 <label className="space-y-1">
