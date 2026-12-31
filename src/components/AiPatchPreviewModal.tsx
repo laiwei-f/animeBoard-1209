@@ -9,6 +9,7 @@ import {
   Film,
   Info,
   Layers,
+  Library,
   ShieldCheck,
   Sparkles,
   X,
@@ -31,6 +32,9 @@ interface AiPatchPreviewModalProps {
   saveHint: string;
   searchCount?: number;
   searchWarning?: string;
+  selectedRelatedIndices?: Set<number>;
+  onToggleRelated?: (index: number) => void;
+  onToggleAllRelated?: (selectAll: boolean) => void;
 }
 
 type SectionFilter =
@@ -39,7 +43,8 @@ type SectionFilter =
   | { kind: 'episodes' }
   | { kind: 'extras' }
   | { kind: 'extra'; index: number }
-  | { kind: 'volumes' };
+  | { kind: 'volumes' }
+  | { kind: 'related' };
 
 const KIND_STYLE: Record<AiPatchChangeKind, { label: string; className: string }> = {
   add: {
@@ -114,6 +119,9 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
   saveHint,
   searchCount = 0,
   searchWarning,
+  selectedRelatedIndices,
+  onToggleRelated,
+  onToggleAllRelated,
 }) => {
   const [filter, setFilter] = useState<SectionFilter>({ kind: 'all' });
   const [collapsedExtras, setCollapsedExtras] = useState<Record<number, boolean>>({});
@@ -142,8 +150,15 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
     preview.basicFields.length > 0 && (filter.kind === 'all' || filter.kind === 'basic');
   const showEpisodes =
     preview.episodes.length > 0 && (filter.kind === 'all' || filter.kind === 'episodes');
+  const relatedSources = preview.relatedSources || [];
+  const newRelatedSources = relatedSources.filter((r) => !r.alreadyExists);
+  const selectedRelatedCount = newRelatedSources.filter((r) =>
+    selectedRelatedIndices ? selectedRelatedIndices.has(r.index) : true
+  ).length;
   const showVolumes =
     preview.volumes.length > 0 && (filter.kind === 'all' || filter.kind === 'volumes');
+  const showRelated =
+    relatedSources.length > 0 && (filter.kind === 'all' || filter.kind === 'related');
   const visibleExtras = preview.extras
     .map((ex, index) => ({ ex, index }))
     .filter(
@@ -413,6 +428,24 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
                     </span>
                   </button>
                 )}
+
+                {relatedSources.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setFilter({ kind: 'related' })}
+                    className={navBtnClass(filter.kind === 'related')}
+                  >
+                    <span className="inline-flex items-center gap-1.5 truncate">
+                      <Library className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                      同系列其他原作
+                    </span>
+                    <span className="font-mono-num text-[10px] text-emerald-700 shrink-0">
+                      {newRelatedSources.length > 0
+                        ? `${selectedRelatedCount}/${newRelatedSources.length}`
+                        : `已有${relatedSources.length}`}
+                    </span>
+                  </button>
+                )}
               </div>
 
               <div className="hidden md:block mt-4 pt-3 border-t border-zinc-200/80 text-[10px] text-zinc-500 leading-relaxed">
@@ -679,6 +712,121 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
                           </div>
                         </div>
                       ))}
+                    </div>
+                  </section>
+                )}
+
+                {/* Related Series Sources to Batch-Create */}
+                {showRelated && (
+                  <section className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 px-0.5 flex-wrap">
+                      <div className="flex items-center gap-2">
+                        <Library className="w-4 h-4 text-emerald-600" />
+                        <h5 className="text-xs font-semibold text-zinc-900">
+                          同系列其他原作（将新建 {selectedRelatedCount} 部）
+                        </h5>
+                      </div>
+                      {onToggleAllRelated && newRelatedSources.length > 1 && (
+                        <div className="flex items-center gap-1.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => onToggleAllRelated(true)}
+                            className="px-2 py-0.5 rounded-md border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900"
+                          >
+                            全选可新增
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onToggleAllRelated(false)}
+                            className="px-2 py-0.5 rounded-md border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900"
+                          >
+                            全不选
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                      {relatedSources.map((item) => {
+                        const checked =
+                          !item.alreadyExists &&
+                          (selectedRelatedIndices ? selectedRelatedIndices.has(item.index) : true);
+                        return (
+                          <label
+                            key={`${item.title}-${item.type}-${item.index}`}
+                            className={`rounded-xl border overflow-hidden shadow-2xs transition-colors block ${
+                              item.alreadyExists
+                                ? 'border-zinc-200 bg-zinc-50/70 opacity-75 cursor-not-allowed'
+                                : checked
+                                  ? 'border-emerald-300 bg-white ring-1 ring-emerald-100 cursor-pointer'
+                                  : 'border-zinc-200 bg-white/80 hover:border-zinc-300 cursor-pointer'
+                            }`}
+                          >
+                            <div
+                              className={`px-3.5 py-2 border-b flex items-center justify-between gap-2 ${
+                                item.alreadyExists
+                                  ? 'bg-zinc-100/70 border-zinc-200'
+                                  : checked
+                                    ? 'bg-emerald-50/60 border-emerald-100'
+                                    : 'bg-zinc-50/70 border-zinc-100'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  disabled={item.alreadyExists}
+                                  checked={checked}
+                                  onChange={() => onToggleRelated?.(item.index)}
+                                  className="rounded border-zinc-300 text-emerald-600 focus:ring-emerald-500 shrink-0 disabled:opacity-50"
+                                />
+                                <span className="px-1.5 py-0.5 rounded bg-white border border-zinc-200 text-zinc-700 text-[10px] font-semibold shrink-0">
+                                  {item.type}
+                                </span>
+                                <span className="text-xs font-semibold text-zinc-900 truncate">
+                                  {item.title}
+                                </span>
+                              </div>
+                              {item.alreadyExists ? (
+                                <span className="px-1.5 py-0.5 rounded border border-zinc-200 bg-white text-zinc-500 text-[10px] font-medium shrink-0">
+                                  书架已有
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded border border-emerald-200 bg-emerald-50 text-emerald-700 text-[10px] font-semibold shrink-0">
+                                  将新建
+                                </span>
+                              )}
+                            </div>
+                            <div className="p-3.5 space-y-1.5 text-[11px] leading-relaxed">
+                              <div className="flex items-center gap-2 flex-wrap text-zinc-600">
+                                <span>{item.status}</span>
+                                <span className="text-zinc-300">·</span>
+                                <span className="font-mono-num font-medium text-zinc-800">
+                                  共 {item.total} {item.unit}
+                                </span>
+                                {item.volumesCount > 0 ? (
+                                  <span className="text-emerald-700">
+                                    （含 {item.volumesCount} {item.unit}明细）
+                                  </span>
+                                ) : (
+                                  <span className="text-zinc-400">
+                                    （先建条目骨架，可随后补全明细）
+                                  </span>
+                                )}
+                              </div>
+                              {item.note && (
+                                <p className="text-zinc-700 break-words">{item.note}</p>
+                              )}
+                              {item.links.length > 0 && (
+                                <p className="text-zinc-500 break-all">
+                                  链接：
+                                  {item.links
+                                    .map((l) => (l.label ? `${l.label} (${l.url})` : l.url))
+                                    .join('、')}
+                                </p>
+                              )}
+                            </div>
+                          </label>
+                        );
+                      })}
                     </div>
                   </section>
                 )}

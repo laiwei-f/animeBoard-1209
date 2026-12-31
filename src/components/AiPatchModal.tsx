@@ -21,6 +21,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import type { SeriesSource } from '../types';
 import {
   type AiApiConfig,
   type AiConfigStore,
@@ -72,7 +73,11 @@ interface AiPatchModalProps {
   targetTitle: string;
   fileName: string;
   templateData: unknown;
-  onApplyPatch: (parsed: Record<string, unknown>, options: { overwrite: boolean }) => string;
+  existingSources?: ReadonlyArray<SeriesSource>;
+  onApplyPatch: (
+    parsed: Record<string, unknown>,
+    options: { overwrite: boolean; selectedRelatedIndices?: number[] }
+  ) => string;
   saveHint?: string;
 }
 
@@ -83,6 +88,7 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
   targetTitle,
   fileName,
   templateData,
+  existingSources,
   onApplyPatch,
   saveHint = '已读 / 已看进度、个人笔记与封面不会被改动。',
 }) => {
@@ -118,6 +124,7 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
   const [watchScanning, setWatchScanning] = useState(false);
   const [watchHint, setWatchHint] = useState('');
   const [watchError, setWatchError] = useState('');
+  const [selectedRelatedIndices, setSelectedRelatedIndices] = useState<Set<number>>(new Set());
   const [detectedMatches, setDetectedMatches] = useState<MatchedPatchDownload[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const downloadTimerRef = useRef<number | null>(null);
@@ -219,7 +226,7 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
     try {
       const parsed = parseAiPatchJson(trimmed);
       return {
-        preview: buildAiPatchPreview(templateData, parsed, { overwrite }),
+        preview: buildAiPatchPreview(templateData, parsed, { overwrite, existingSources }),
         parseError: '',
       };
     } catch (err) {
@@ -228,7 +235,43 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
         parseError: err instanceof Error ? err.message : 'JSON 格式不正确',
       };
     }
-  }, [pasteText, templateData, overwrite]);
+  }, [pasteText, templateData, overwrite, existingSources]);
+
+  const relatedPreviewKey = useMemo(() => {
+    const list = parsedPreview.preview?.relatedSources || [];
+    return list.map((r) => `${r.index}:${r.title}:${r.type}:${r.alreadyExists ? 1 : 0}`).join('|');
+  }, [parsedPreview.preview?.relatedSources]);
+
+  useEffect(() => {
+    const list = parsedPreview.preview?.relatedSources || [];
+    const next = new Set<number>();
+    list.forEach((item) => {
+      if (!item.alreadyExists) next.add(item.index);
+    });
+    setSelectedRelatedIndices(next);
+  }, [relatedPreviewKey]);
+
+  const handleToggleRelated = (index: number) => {
+    setSelectedRelatedIndices((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  };
+
+  const handleToggleAllRelated = (selectAll: boolean) => {
+    const list = parsedPreview.preview?.relatedSources || [];
+    if (!selectAll) {
+      setSelectedRelatedIndices(new Set());
+      return;
+    }
+    const next = new Set<number>();
+    list.forEach((item) => {
+      if (!item.alreadyExists) next.add(item.index);
+    });
+    setSelectedRelatedIndices(next);
+  };
 
   const runWatchScanRef = useRef<(mode: 'auto' | 'manual') => Promise<void>>(async () => {});
 
@@ -710,7 +753,10 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
     setErrorMsg('');
     try {
       const parsed = parseAiPatchJson(pasteText);
-      onApplyPatch(parsed, { overwrite });
+      onApplyPatch(parsed, {
+        overwrite,
+        selectedRelatedIndices: Array.from(selectedRelatedIndices),
+      });
       onClose();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '导入失败，请检查 JSON 格式');
@@ -1360,7 +1406,12 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
 
             <div className="relative rounded-xl">
               {viewMode === 'preview' && parsedPreview.preview ? (
-                <AiPatchPreviewView preview={parsedPreview.preview} overwrite={overwrite} />
+                <AiPatchPreviewView
+                  preview={parsedPreview.preview}
+                  overwrite={overwrite}
+                  selectedRelatedIndices={selectedRelatedIndices}
+                  onToggleRelated={handleToggleRelated}
+                />
               ) : (
                 <textarea
                   value={pasteText}
@@ -1453,6 +1504,9 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
           saveHint={saveHint}
           searchCount={aiSearchCount}
           searchWarning={aiSearchWarning}
+          selectedRelatedIndices={selectedRelatedIndices}
+          onToggleRelated={handleToggleRelated}
+          onToggleAllRelated={handleToggleAllRelated}
         />
       )}
     </div>

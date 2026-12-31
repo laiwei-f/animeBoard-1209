@@ -3580,6 +3580,21 @@ export default function App() {
               calendarEvents
             )
           }
+          onApplySourceAiBatch={(updated, added) => {
+            const nextSources = seriesSources.map((s) =>
+              updated && s.id === updated.id ? updated : s
+            );
+            if (added.length > 0) {
+              const targetId = updated?.id;
+              const idx = targetId ? nextSources.findIndex((s) => s.id === targetId) : -1;
+              if (idx >= 0) {
+                nextSources.splice(idx + 1, 0, ...added);
+              } else {
+                nextSources.push(...added);
+              }
+            }
+            commitStore(animeList, nextSources, calendarEvents);
+          }}
           onFilterBoardBySeries={(sName) => {
             if (viewMode === 'manga' || viewMode === 'asmr') {
               setViewMode(lastBoardViewRef.current);

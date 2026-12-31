@@ -20,7 +20,12 @@ import {
   X,
 } from 'lucide-react';
 import type { AnimeItem, OpenerConfig, SeriesSource, VolKind } from '../types';
-import { buildSourceAiPatch, mergeSourceAiPatch, sanitizeFileName } from '../utils/aiPatch';
+import {
+  buildSourceAiPatch,
+  createRelatedSourcesFromPatch,
+  mergeSourceAiPatch,
+  sanitizeFileName,
+} from '../utils/aiPatch';
 import { formatVolumeDateGap } from '../utils/date';
 import { normalizeLinkList } from '../utils/links';
 import {
@@ -102,6 +107,7 @@ interface SeriesShelfModalProps {
   onMoveSource: (srcId: string, dir: -1 | 1) => void;
   onOpenEditor: (seriesScope: string | null, editSourceId: string | null) => void;
   onUpdateSource: (updated: SeriesSource) => void;
+  onApplySourceAiBatch?: (updated: SeriesSource | null, added: SeriesSource[]) => void;
   onFilterBoardBySeries: (seriesName: string) => void;
   onJumpAnimeOnBoard: (animeId: string) => void;
   onToast: (msg: string) => void;
@@ -141,6 +147,7 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
   onMoveSource,
   onOpenEditor,
   onUpdateSource,
+  onApplySourceAiBatch,
   onFilterBoardBySeries,
   onJumpAnimeOnBoard,
   onToast,
@@ -1417,15 +1424,38 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                 heading="原作分卷 AI 补全（导入 / 导出）"
                 targetTitle={detailSource.title}
                 fileName={`原作补全_${sanitizeFileName(detailSource.title)}.json`}
-                templateData={buildSourceAiPatch(detailSource)}
+                templateData={buildSourceAiPatch(detailSource, { existingSources: seriesSources })}
+                existingSources={seriesSources}
                 saveHint="已读状态与个人笔记不会被改动。"
                 onApplyPatch={(parsed, opts) => {
-                  const res = mergeSourceAiPatch(detailSource, parsed, opts);
-                  if (res.changedCount > 0) {
-                    onUpdateSource(res.next);
+                  const res = mergeSourceAiPatch(detailSource, parsed, { overwrite: opts.overwrite });
+                  const created = createRelatedSourcesFromPatch(
+                    parsed,
+                    res.next,
+                    seriesSources,
+                    opts.selectedRelatedIndices
+                  );
+                  if (res.changedCount > 0 || created.length > 0) {
+                    if (onApplySourceAiBatch) {
+                      onApplySourceAiBatch(res.changedCount > 0 ? res.next : null, created);
+                    } else if (res.changedCount > 0) {
+                      onUpdateSource(res.next);
+                    }
                   }
-                  onToast(res.summary);
-                  return res.summary;
+                  const summaryParts: string[] = [];
+                  if (res.changedCount > 0) summaryParts.push(res.summary);
+                  if (created.length > 0) {
+                    const titles = created
+                      .slice(0, 3)
+                      .map((c) => `${c.title}(${c.type})`)
+                      .join('、');
+                    const more = created.length > 3 ? ` 等 ${created.length} 部` : '';
+                    summaryParts.push(`新建 ${created.length} 部同系列原作：${titles}${more}`);
+                  }
+                  const finalSummary =
+                    summaryParts.length > 0 ? summaryParts.join('；') : res.summary;
+                  onToast(finalSummary);
+                  return finalSummary;
                 }}
               />
             </div>

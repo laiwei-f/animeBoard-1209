@@ -1,10 +1,12 @@
 import React from 'react';
-import { BookOpen, Film, Info, Sparkles } from 'lucide-react';
+import { BookOpen, Film, Info, Library, Sparkles } from 'lucide-react';
 import type { AiPatchChangeKind, AiPatchFieldDiff, AiPatchPreview } from '../utils/aiPatch';
 
 interface AiPatchPreviewViewProps {
   preview: AiPatchPreview;
   overwrite: boolean;
+  selectedRelatedIndices?: Set<number>;
+  onToggleRelated?: (index: number) => void;
 }
 
 const KIND_STYLE: Record<AiPatchChangeKind, { label: string; className: string }> = {
@@ -73,7 +75,12 @@ const FieldRow: React.FC<{ field: AiPatchFieldDiff; compact?: boolean }> = ({ fi
   );
 };
 
-export const AiPatchPreviewView: React.FC<AiPatchPreviewViewProps> = ({ preview, overwrite }) => {
+export const AiPatchPreviewView: React.FC<AiPatchPreviewViewProps> = ({
+  preview,
+  overwrite,
+  selectedRelatedIndices,
+  onToggleRelated,
+}) => {
   if (preview.error) {
     return (
       <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-4 text-[11px] text-rose-700">
@@ -127,6 +134,18 @@ export const AiPatchPreviewView: React.FC<AiPatchPreviewViewProps> = ({ preview,
             {sourceSectionLabel} {preview.volumes.length} {sourceUnit}
           </span>
         )}
+        {(preview.relatedSources?.length || 0) > 0 && (() => {
+          const list = preview.relatedSources || [];
+          const newCount = list.filter((r) => !r.alreadyExists).length;
+          const selCount = list.filter(
+            (r) => !r.alreadyExists && (selectedRelatedIndices ? selectedRelatedIndices.has(r.index) : true)
+          ).length;
+          return (
+            <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200/80 text-[10px] font-medium text-emerald-700">
+              同系列新增 {selCount}/{newCount} 部
+            </span>
+          );
+        })()}
       </div>
 
       {/* Basic fields */}
@@ -271,6 +290,59 @@ export const AiPatchPreviewView: React.FC<AiPatchPreviewViewProps> = ({ preview,
                 </div>
               </div>
             ))}
+          </div>
+        </section>
+      )}
+
+      {/* Related series sources */}
+      {(preview.relatedSources?.length || 0) > 0 && (
+        <section className="rounded-lg border border-emerald-200 bg-white overflow-hidden">
+          <div className="px-3 py-1.5 bg-emerald-50/70 border-b border-emerald-100 flex items-center gap-1.5">
+            <Library className="w-3.5 h-3.5 text-emerald-600" />
+            <span className="text-[11px] font-semibold text-emerald-900">
+              同系列其他原作（勾选后将一并创建）
+            </span>
+          </div>
+          <div className="divide-y divide-zinc-100">
+            {(preview.relatedSources || []).map((item) => {
+              const checked =
+                !item.alreadyExists &&
+                (selectedRelatedIndices ? selectedRelatedIndices.has(item.index) : true);
+              return (
+                <label
+                  key={`${item.title}-${item.type}-${item.index}`}
+                  className={`flex items-start gap-2 px-3 py-2 text-[11px] ${
+                    item.alreadyExists ? 'opacity-60 cursor-not-allowed bg-zinc-50/60' : 'cursor-pointer hover:bg-emerald-50/30'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={item.alreadyExists}
+                    checked={checked}
+                    onChange={() => onToggleRelated?.(item.index)}
+                    className="mt-0.5 rounded border-zinc-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
+                  />
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-700 text-[10px] font-medium">
+                        {item.type}
+                      </span>
+                      <span className="font-semibold text-zinc-900">{item.title}</span>
+                      <span className="text-zinc-500 font-mono-num">
+                        {item.status} · {item.total}
+                        {item.unit}
+                      </span>
+                      {item.alreadyExists && (
+                        <span className="text-[10px] text-zinc-500">（书架已有）</span>
+                      )}
+                    </div>
+                    {item.note && (
+                      <p className="text-zinc-600 line-clamp-2 leading-relaxed">{item.note}</p>
+                    )}
+                  </div>
+                </label>
+              );
+            })}
           </div>
         </section>
       )}

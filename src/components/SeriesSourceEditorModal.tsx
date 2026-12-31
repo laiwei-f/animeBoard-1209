@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, BookMarked, ChevronDown, ChevronRight, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type { SeriesSource, VolKind, VolumeItem } from '../types';
-import { buildSourceAiPatch, mergeSourceAiPatch, sanitizeFileName } from '../utils/aiPatch';
+import {
+  buildSourceAiPatch,
+  createRelatedSourcesFromPatch,
+  mergeSourceAiPatch,
+  sanitizeFileName,
+} from '../utils/aiPatch';
 import { normalizeLinkList } from '../utils/links';
 import {
   assignSeriesThemes,
@@ -1010,25 +1015,65 @@ export const SeriesSourceEditorModal: React.FC<SeriesSourceEditorModalProps> = (
             heading="原作条目 AI 补全（导入 / 导出）"
             targetTitle={targetSrc.title || '未命名原作'}
             fileName={`原作补全_${sanitizeFileName(targetSrc.title || '未命名原作')}.json`}
-            templateData={buildSourceAiPatch(targetSrc)}
+            templateData={buildSourceAiPatch(targetSrc, { existingSources: draft })}
+            existingSources={draft}
             saveHint="已读状态与个人笔记不会被改动；导入后请点击「保存更改」。"
             onApplyPatch={(parsed, opts) => {
-              const res = mergeSourceAiPatch(targetSrc, parsed, opts);
-              if (res.changedCount > 0) {
-                updateSrc(targetIdx, res.next);
+              const res = mergeSourceAiPatch(targetSrc, parsed, { overwrite: opts.overwrite });
+              const created = createRelatedSourcesFromPatch(
+                parsed,
+                res.next,
+                draft,
+                opts.selectedRelatedIndices
+              );
+              if (res.changedCount > 0 || created.length > 0) {
+                setDraft((prev) => {
+                  const next = prev.map((item, i) =>
+                    i === targetIdx && res.changedCount > 0 ? syncLegacyWatchedFields({ ...item, ...res.next }) : item
+                  );
+                  if (created.length > 0) {
+                    next.splice(targetIdx + 1, 0, ...created);
+                  }
+                  return next;
+                });
                 const nextVols = normalizeVolumes(res.next.volumes);
-                setRevealedKindsById((prev) => ({
-                  ...prev,
-                  [targetSrc.id]: VOL_KINDS.filter(
-                    (k) =>
-                      readKindTotal(res.next, k) > 0 ||
-                      readKindCount(res.next, k) > 0 ||
-                      nextVols.some((v) => v.kind === k)
-                  ),
-                }));
+                setRevealedKindsById((prev) => {
+                  const updatedMap: Record<string, VolKind[]> = { ...prev };
+                  if (res.changedCount > 0) {
+                    updatedMap[targetSrc.id] = VOL_KINDS.filter(
+                      (k) =>
+                        readKindTotal(res.next, k) > 0 ||
+                        readKindCount(res.next, k) > 0 ||
+                        nextVols.some((v) => v.kind === k)
+                    );
+                  }
+                  created.forEach((c) => {
+                    const cVols = normalizeVolumes(c.volumes);
+                    updatedMap[c.id] = VOL_KINDS.filter(
+                      (k) =>
+                        readKindTotal(c, k) > 0 ||
+                        cVols.some((v) => v.kind === k)
+                    );
+                  });
+                  return updatedMap;
+                });
               }
-              onToast(res.summary);
-              return res.summary;
+              const summaryParts: string[] = [];
+              if (res.changedCount > 0) summaryParts.push(res.summary);
+              if (created.length > 0) {
+                const titles = created
+                  .slice(0, 3)
+                  .map((c) => `${c.title}(${c.type})`)
+                  .join('、');
+                const more = created.length > 3 ? ` 等 ${created.length} 部` : '';
+                summaryParts.push(`新建 ${created.length} 部同系列原作：${titles}${more}`);
+              }
+              const finalSummary =
+                summaryParts.length > 0
+                  ? summaryParts.join('；')
+                  : res.summary;
+              onToast(finalSummary);
+              return finalSummary;
             }}
           />
         );

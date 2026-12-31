@@ -787,15 +787,11 @@ function buildSearchQueryFromTemplate(templateData: unknown, fallbackTitle?: str
       });
     const unit = typeof obj.unit === 'string' && obj.unit.trim() ? obj.unit.trim() : '卷';
     if (!hasPopulatedVols) {
-      if (type === '轻小说' || type === '小说') {
-        baseParts.push('最新卷数 章数 完结状态 发售日期 标题 简介');
-      } else {
-        baseParts.push('最新卷数 话数 完结状态 各卷各话 发售日期 刊载日期 标题 简介');
-      }
+      baseParts.push('原作 漫画 轻小说 外传 最新卷数 话数 完结状态 发售日期 简介');
     } else if (unit === '话' || unit === '章') {
-      baseParts.push(`最新${unit}数 完结状态 各${unit} 刊载日期 标题 简介`);
+      baseParts.push(`最新${unit}数 完结状态 各${unit} 刊载日期 标题 简介 同系列其他原作`);
     } else {
-      baseParts.push(`最新${unit}数 完结状态 各${unit} 发售日期 标题 简介`);
+      baseParts.push(`最新${unit}数 完结状态 各${unit} 发售日期 标题 简介 同系列其他原作`);
     }
   } else {
     baseParts.push('动画 播出日期 各话标题 分集简介');
@@ -869,7 +865,7 @@ export async function requestAiPatchCompletion(
     '2. 不要修改 _block、sourceId、animeId、epNo，以及已有项的 kind 和 volNo。',
     '3. 不确定的日期、标题或简介请保留空字符串 ""，不要编造。',
     '4. 数组中的每一集、每一卷及每条 OVA/OAD/SP/特别篇的 episodeDetails（epNo 1~count）都必须逐项完整补全，不要偷懒只填第 1 集或省略后续集数；若条目较多，请将每条简介精简为 1 句以确保全部填完。',
-    '5. 若为 series_source_patch（系列原作），请先核实最新已发布总数（total）与完结状态（status：连载中/已完结）。若模板 volumes 尚无已填内容，请根据该作品实际情况自动选择最合适的 unit（"卷" / "话" / "章"：轻小说/实体小说/有单行本的漫画优先选 "卷"，仅连载或按话更新的漫画选 "话"，分章连载的小说选 "章"）；若模板已有已填条目，则沿用模板 unit。无论选择哪一种，unit、total 与 volumes 必须严格按同一单位填写，不要把单行本卷数与连载话数混为一谈，并在 volumes 末尾按连续 volNo 补齐全部新增条目。',
+    '5. 若为 series_source_patch（系列原作），请先核实该系列的全部主要原作载体（漫画/轻小说/小说/外传/续作/小说化等）以及最新已发布总数（total）与完结状态（status：连载中/已完结）。若模板 volumes 尚无已填内容，请按最核心的原始载体核实并修正 type 与最合适的 unit（"卷" / "话" / "章"：轻小说/实体小说/有单行本的漫画优先选 "卷"，仅连载或按话更新的漫画选 "话"，分章连载的小说选 "章"）；若模板已有已填条目，则沿用模板 unit。无论选择哪一种，unit、total 与 volumes 必须严格按同一单位填写，绝不混用卷数与话数。除当前主条目外，若该系列还有其他独立书名或不同载体的原作，请逐部写入 relatedSources 数组（含 title、type、status、unit、total、note、links；全 1~5 条的短篇可附 volumes 明细，长篇可留空 volumes: [] 避免截断）；没有其他原作则留空 []。',
     '6. 严禁把剧场版 / 电影（Movie / 剧场版 / 剧场动画）新增到 extraEpisodes（OVA/OAD/SP/特别篇）中，剧场版应作为独立条目处理。',
     '7. 请根据查询结果客观判断 entryKind 和 totalEp：只有核实作品确实是剧场版 / 院线电影时才将 entryKind 设为 "movie"（不要把 TV / OVA 误改）；totalEp 按实际集数 / 部数填写（单部电影填 1，多部剧场版或 TV 番按实际数填），确认已完结 / 已上映才将 isCompleted 设为 true 并填写 completedYear / completedMonth。',
     '',
