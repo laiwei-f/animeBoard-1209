@@ -391,6 +391,60 @@ function normalizeSourceMatchKey(title: string): string {
     .replace(/[\s《》「」『』【】()（）:：\-—·.,，。!?！？'"]/g, '');
 }
 
+const SOURCE_CARRIER_TAG_RE =
+  /[（(【\[][^）)】\]]*(?:漫画|漫畫|轻小说|輕小說|小说|小說|游戏|遊戲|真人|影视|影視|小说化|小說化|官方漫画|改编漫画|改編漫畫|文库版|文庫版|单行本|單行本|web版|连载版|連載版|manga|light\s*novel|novel|comic|game)[^）)】\]]*[）)】\]]/gi;
+
+const SOURCE_SPACED_CARRIER_SUFFIX_RE =
+  /\s+(?:漫画|漫畫|轻小说|輕小說|小说|小說|游戏|遊戲|漫画版|漫畫版|轻小说版|輕小說版|小说版|小說版|官方漫画|改编漫画)$/i;
+
+const SOURCE_TRAILING_CARRIER_RE =
+  /(?:官方漫画|官方漫畫|改编漫画|改編漫畫|漫画版|漫畫版|轻小说版|輕小說版|小说版|小說版|小说化|小說化|游戏版|遊戲版|文库版|文庫版|单行本版?|manga|lightnovel|novel|comic)$/i;
+
+function normalizeSourceCoreTitleKey(title: string): string {
+  const withoutTags = String(title || '')
+    .trim()
+    .replace(SOURCE_CARRIER_TAG_RE, '')
+    .replace(SOURCE_SPACED_CARRIER_SUFFIX_RE, '');
+  let key = normalizeSourceMatchKey(withoutTags);
+  if (key.length > 4) {
+    const stripped = key.replace(SOURCE_TRAILING_CARRIER_RE, '');
+    if (stripped.length >= 2) key = stripped;
+  }
+  return key || normalizeSourceMatchKey(title);
+}
+
+function isSameSourceTitleInSeries(
+  candTitle: string,
+  existingTitle: string,
+  parentKey: string
+): boolean {
+  const aRaw = normalizeSourceMatchKey(candTitle);
+  const bRaw = normalizeSourceMatchKey(existingTitle);
+  if (!aRaw || !bRaw) return false;
+  if (aRaw === bRaw) return true;
+
+  const a = normalizeSourceCoreTitleKey(candTitle);
+  const b = normalizeSourceCoreTitleKey(existingTitle);
+  if (a && b && a === b) return true;
+
+  // Match "大系列名 + 外传/番外 + 子标题" against bare "子标题", without collapsing distinct sub-spinoffs
+  if (parentKey && a && b) {
+    const stripParentPrefix = (k: string) => {
+      if (!k.startsWith(parentKey)) return k;
+      const rest = k.slice(parentKey.length).replace(/^(?:外传|外傳|番外|衍生)/, '');
+      return rest.length >= 3 ? rest : k;
+    };
+    const aNoParent = stripParentPrefix(a);
+    const bNoParent = stripParentPrefix(b);
+    if (aNoParent !== a || bNoParent !== b) {
+      if (aNoParent === b || bNoParent === a || aNoParent === bNoParent) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function getSeriesParentKey(seriesName: string): string {
   const raw = cleanStr(seriesName);
   if (!raw) return '';
@@ -485,7 +539,7 @@ function parseRelatedSourcesFromPatch(
     const rec = entry as Record<string, unknown>;
     const title = cleanStr(rec.title);
     if (!title) return;
-    const titleKey = normalizeSourceMatchKey(title);
+    const titleKey = normalizeSourceCoreTitleKey(title);
     if (!titleKey) return;
     const type = normalizeSourceType(rec.type) || '漫画';
     const dedupeKey = `${titleKey}::${type}`;
@@ -544,9 +598,12 @@ function parseRelatedSourcesFromPatch(
     let alreadyExists = false;
     let existingTitle: string | undefined;
     let existingSubSeries: string | undefined;
-    const currTitleKey = normalizeSourceMatchKey(currentSource.title || '');
     const currType = normalizeSourceType(currentSource.type) || currentSource.type || '';
-    if (currTitleKey && currTitleKey === titleKey && (!currType || currType === type)) {
+    if (
+      currentSource.title &&
+      (!currType || currType === type) &&
+      isSameSourceTitleInSeries(title, currentSource.title, parentKey)
+    ) {
       alreadyExists = true;
       existingTitle = currentSource.title;
       existingSubSeries = targetLevels.child || '';
@@ -555,10 +612,9 @@ function parseRelatedSourcesFromPatch(
         if (currentSource.id && s.id === currentSource.id) return false;
         const sParent = getSeriesParentKey(s.seriesName);
         if (!parentKey || !sParent || sParent !== parentKey) return false;
-        const sKey = normalizeSourceMatchKey(s.title);
-        if (!sKey || sKey !== titleKey) return false;
         const sType = normalizeSourceType(s.type) || s.type || '';
-        return !sType || sType === type;
+        if (sType && sType !== type) return false;
+        return isSameSourceTitleInSeries(title, s.title, parentKey);
       });
       if (matched) {
         alreadyExists = true;
@@ -738,7 +794,7 @@ export function buildSourceAiPatch(
     );
     const siblings = sameParent
       .filter((s) => s.id !== src.id && s.title?.trim())
-      .slice(0, 12)
+      .slice(0, 80)
       .map((s) => {
         const sub = parseSeriesLevels(s.seriesName).child;
         return `${s.title.trim()}(${s.type || '未知'}${sub ? `·${sub}` : ''})`;
@@ -748,7 +804,7 @@ export function buildSourceAiPatch(
       parts.push(`已有子系列：${existingSubs.join('、')}（请优先复用）`);
     }
     if (siblings.length > 0) {
-      parts.push(`当前书架同系列已有：${siblings.join('、')}（无需在 relatedSources 重复列出）`);
+      parts.push(`当前书架同系列已有：${siblings.join('、')}（请勿重复返回，也不要给已有标题加「（漫画）」「（轻小说）」「漫画版」等后缀变相重复）`);
     }
     return parts.length > 0 ? `；${parts.join('；')}` : '';
   })();

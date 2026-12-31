@@ -794,8 +794,17 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
                                 </span>
                               </div>
                               {item.alreadyExists ? (
-                                <span className="px-1.5 py-0.5 rounded border border-zinc-200 bg-white text-zinc-500 text-[10px] font-medium shrink-0">
-                                  书架已有
+                                <span
+                                  title={
+                                    item.existingTitle && item.existingTitle !== item.title
+                                      ? `匹配到书架已有：${item.existingTitle}`
+                                      : undefined
+                                  }
+                                  className="px-1.5 py-0.5 rounded border border-zinc-200 bg-white text-zinc-500 text-[10px] font-medium shrink-0"
+                                >
+                                  {item.existingTitle && item.existingTitle !== item.title
+                                    ? `已有：${item.existingTitle}`
+                                    : '书架已有'}
                                 </span>
                               ) : (
                                 <span className="px-1.5 py-0.5 rounded border border-emerald-200 bg-emerald-50 text-emerald-700 text-[10px] font-semibold shrink-0">

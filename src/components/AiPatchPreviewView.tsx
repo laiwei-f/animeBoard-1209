@@ -348,7 +348,11 @@ export const AiPatchPreviewView: React.FC<AiPatchPreviewViewProps> = ({
                         {item.unit}
                       </span>
                       {item.alreadyExists && (
-                        <span className="text-[10px] text-zinc-500">（书架已有）</span>
+                        <span className="text-[10px] text-zinc-500">
+                          {item.existingTitle && item.existingTitle !== item.title
+                            ? `（书架已有：${item.existingTitle}）`
+                            : '（书架已有）'}
+                        </span>
                       )}
                     </div>
                     {item.note && (
