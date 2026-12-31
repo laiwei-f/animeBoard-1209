@@ -1090,7 +1090,7 @@ export function buildAnimeAiPatch(state: AnimeFormPatchState): AnimeAiPatch {
   return {
     _block: 'anime_patch',
     _guide:
-      '请根据番剧名称补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、_patchToken（若有）、animeId、sourceId、epNo；2) startDate 填写 YYYY-MM-DD，regularAirTime 填写 HH:mm；3) entryKind 仅限 main/spinoff/sub_spinoff/movie，请先查询核实后客观填写：确认为剧场版/院线电影时才设为 "movie"，TV 正传/外传/衍生外传按实际归属填写；totalEp 按实际集数/部数填写（例如单部电影填 1，多部/分章剧场版按实际部数填 2/3 等），已播完/已上映则将 isCompleted 设为 true 并填写 completedYear/completedMonth；4) voiceActors 为中文声优名数组；5) episodes 填写正篇每集标题和简洁中文简介（按实际集数填写）；6) extraEpisodes 仅用于 OVA/OAD/SP/特别篇，严禁把剧场版/电影/Movie 放进 extraEpisodes（剧场版需单独建条目），请在 episodeDetails 中按 epNo(1~count) 完整逐集填写全部 count 集的真实 title 和简洁中文剧情 intro，严禁偷懒只填第1集就省略或留空后续集数（若某集数较多请把每集简介精简为 1~2 句以确保全部填完；若已知还有未列出的 OVA/OAD/SP/特别篇也可补充）；7) 若包含 adaptations，请根据对应原作补全其 rangeText（如 "第1~6卷"、"第1~26话" 或 "第18卷"），导入时会自动勾选对应卷目；8) 不确定或查不到的字段请留空 ""，不要编造，也不要填「OVA第2期第1话」这类无意义占位词。',
+      '请根据番剧名称补全此 JSON 中的空缺字段，并【仅返回合法的 JSON】。规则：1) 不要修改 _block、_patchToken（若有）、animeId、sourceId；常规情况下不要修改已有项的 epNo（仅在更新 startEp 的分割放送续作中同步对齐正篇 episodes 的真实 epNo）；2) startDate 填写 YYYY-MM-DD，regularAirTime 填写 HH:mm；3) entryKind 仅限 main/spinoff/sub_spinoff/movie，请先查询核实后客观填写：确认为剧场版/院线电影时才设为 "movie"，TV 正传/外传/衍生外传按实际归属填写；若该条目是同一季分割放送的下半部分/续播（如 Part 2、第2季度、下半季等，且官方总集数接续前作非第1集开始），请务必将 startEp 更新为真实起始集号（如 13），并把 episodes 的 epNo 对应改为 startEp ~ startEp+totalEp-1（如 13~25）；totalEp 按本条目实际集数/部数填写（例如 Part 2 共 13 集填 13，单部电影填 1），已播完/已上映则将 isCompleted 设为 true 并填写 completedYear/completedMonth；4) voiceActors 为中文声优名数组；5) episodes 填写正篇每集标题和简洁中文简介（按实际集数填写）；6) extraEpisodes 仅用于 OVA/OAD/SP/特别篇，严禁把剧场版/电影/Movie 放进 extraEpisodes（剧场版需单独建条目），请在 episodeDetails 中按 epNo(1~count) 完整逐集填写全部 count 集的真实 title 和简洁中文剧情 intro，严禁偷懒只填第1集就省略或留空后续集数（若某集数较多请把每集简介精简为 1~2 句以确保全部填完；若已知还有未列出的 OVA/OAD/SP/特别篇也可补充）；7) 若包含 adaptations，请根据对应原作补全其 rangeText（如 "第1~6卷"、"第1~26话" 或 "第18卷"），导入时会自动勾选对应卷目；8) 不确定或查不到的字段请留空 ""，不要编造，也不要填「OVA第2期第1话」这类无意义占位词。',
     animeId: state.animeId || '',
     title: state.title || '',
     seriesName: state.seriesName || '',
@@ -1119,6 +1119,102 @@ export interface AnimePatchResult {
   patch: Partial<AnimeFormPatchState>;
   summary: string;
   changedCount: number;
+}
+
+function inferStartEpFromText(
+  rawPatch: Record<string, unknown>,
+  expectedTotalEp: number | null
+): number | null {
+  const texts = [
+    cleanStr(rawPatch.storyTimelineDesc),
+    cleanStr(rawPatch.seriesPartLabel),
+    cleanStr(rawPatch.title),
+  ].filter(Boolean);
+  const rangeRe =
+    /(?:总第|对应总?第?|合计第?|续接第?|接续第?|总计第?|第)\s*(\d{1,4})\s*[~～\-–—至到]\s*(?:第\s*)?(\d{1,4})\s*[集话話]/g;
+  const fromRe = /(?:从第|自第|起始于第|起始集[：:\s]*第?)\s*(\d{1,4})\s*[集话話]/;
+
+  for (const text of texts) {
+    let m: RegExpExecArray | null;
+    rangeRe.lastIndex = 0;
+    while ((m = rangeRe.exec(text)) !== null) {
+      const s = Number(m[1]);
+      const e = Number(m[2]);
+      if (Number.isFinite(s) && Number.isFinite(e) && s >= 2 && e >= s && e <= 5000) {
+        if (expectedTotalEp === null || e - s + 1 === expectedTotalEp) {
+          return s;
+        }
+      }
+    }
+    const fm = text.match(fromRe);
+    if (fm) {
+      const s = Number(fm[1]);
+      if (Number.isFinite(s) && s >= 2 && s <= 5000) {
+        return s;
+      }
+    }
+  }
+  return null;
+}
+
+function resolveAnimeStartEpAndOffset(
+  currStartRaw: unknown,
+  currTotalRaw: unknown,
+  rawPatch: Record<string, unknown>,
+  allowDefaultOverride: boolean
+): { nextStartEp: number; startEpChanged: boolean; epShiftOffset: number } {
+  const currStartEp = Math.max(1, Math.floor(Number(currStartRaw) || 1));
+  const rawTotal = Math.floor(Number(rawPatch.totalEp));
+  const fallbackTotal = Math.floor(Number(currTotalRaw));
+  const expectedTotal =
+    Number.isFinite(rawTotal) && rawTotal >= 1 && rawTotal <= 500
+      ? rawTotal
+      : Number.isFinite(fallbackTotal) && fallbackTotal >= 1 && fallbackTotal <= 500
+        ? fallbackTotal
+        : null;
+
+  const rawStartNum =
+    rawPatch.startEp !== undefined && rawPatch.startEp !== null && rawPatch.startEp !== ''
+      ? Math.floor(Number(rawPatch.startEp))
+      : NaN;
+  const explicitStart =
+    Number.isFinite(rawStartNum) && rawStartNum >= 1 && rawStartNum <= 5000 ? rawStartNum : null;
+
+  let minIncomingEpNo: number | null = null;
+  if (Array.isArray(rawPatch.episodes)) {
+    rawPatch.episodes.forEach((entry) => {
+      if (!entry || typeof entry !== 'object') return;
+      const n = Math.floor(Number((entry as Record<string, unknown>).epNo));
+      if (Number.isFinite(n) && n >= 1) {
+        if (minIncomingEpNo === null || n < minIncomingEpNo) minIncomingEpNo = n;
+      }
+    });
+  }
+
+  let candidateStart: number | null = explicitStart;
+  if (candidateStart === null || (candidateStart === 1 && currStartEp === 1)) {
+    const inferred = inferStartEpFromText(rawPatch, expectedTotal);
+    if (inferred !== null && inferred >= 2) {
+      candidateStart = inferred;
+    } else if (minIncomingEpNo !== null && minIncomingEpNo >= 2) {
+      candidateStart = minIncomingEpNo;
+    }
+  }
+
+  let nextStartEp = currStartEp;
+  if (
+    candidateStart !== null &&
+    candidateStart !== currStartEp &&
+    (allowDefaultOverride || (currStartEp === 1 && candidateStart > 1))
+  ) {
+    nextStartEp = candidateStart;
+  }
+
+  const startEpChanged = nextStartEp !== currStartEp;
+  const epShiftOffset =
+    nextStartEp > 1 && currStartEp === 1 && minIncomingEpNo === 1 ? nextStartEp - 1 : 0;
+
+  return { nextStartEp, startEpChanged, epShiftOffset };
 }
 
 export function computeAnimeAiPatchMerge(
@@ -1222,6 +1318,17 @@ export function computeAnimeAiPatchMerge(
     }
   }
 
+  const { nextStartEp, startEpChanged, epShiftOffset } = resolveAnimeStartEpAndOffset(
+    curr.startEp,
+    curr.totalEp,
+    rawPatch,
+    allowDefaultOverride
+  );
+  if (startEpChanged) {
+    out.startEp = nextStartEp;
+    changedCount += 1;
+  }
+
   if (Array.isArray(rawPatch.voiceActors)) {
     const incVas = Array.from(
       new Set(rawPatch.voiceActors.map((x) => cleanStr(x)).filter(Boolean))
@@ -1286,8 +1393,9 @@ export function computeAnimeAiPatchMerge(
     rawPatch.episodes.forEach((entry) => {
       if (!entry || typeof entry !== 'object') return;
       const obj = entry as Record<string, unknown>;
-      const epNo = Math.floor(Number(obj.epNo));
-      if (!Number.isFinite(epNo) || epNo < 1) return;
+      const rawEpNo = Math.floor(Number(obj.epNo));
+      if (!Number.isFinite(rawEpNo) || rawEpNo < 1) return;
+      const epNo = rawEpNo + epShiftOffset;
       const incTitle = cleanStr(obj.title);
       const incIntro = cleanStr(obj.intro);
       const incLinks = cleanPatchLinks(obj.links);
@@ -2268,6 +2376,22 @@ export function buildAiPatchPreview(
       });
     }
   }
+
+  const curStartEp = Math.max(1, Math.floor(Number(tpl.startEp) || 1));
+  const { nextStartEp, startEpChanged, epShiftOffset } = resolveAnimeStartEpAndOffset(
+    curStartEp,
+    tpl.totalEp,
+    rawPatch,
+    allowDefaultOverride
+  );
+  if (startEpChanged) {
+    basicFields.push({
+      label: '起始集号',
+      kind: 'replace',
+      oldValue: `第 ${curStartEp} 集`,
+      newValue: `第 ${nextStartEp} 集`,
+    });
+  }
   pushBasic(diffStringArrayField('声优列表', tpl.voiceActors as string[], rawPatch.voiceActors, overwrite));
   pushBasic(diffLinksField('相关链接', tpl.links as LinkItem[], rawPatch.links, overwrite));
 
@@ -2308,8 +2432,9 @@ export function buildAiPatchPreview(
     rawPatch.episodes.forEach((entry) => {
       if (!entry || typeof entry !== 'object') return;
       const obj = entry as Record<string, unknown>;
-      const epNo = Math.floor(Number(obj.epNo));
-      if (!Number.isFinite(epNo) || epNo < 1) return;
+      const rawEpNo = Math.floor(Number(obj.epNo));
+      if (!Number.isFinite(rawEpNo) || rawEpNo < 1) return;
+      const epNo = rawEpNo + epShiftOffset;
       const cur = epMap.get(epNo);
       const fields: AiPatchFieldDiff[] = [];
       const push = (d: AiPatchFieldDiff | null) => {

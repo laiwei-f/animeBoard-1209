@@ -2734,6 +2734,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
             if (p.startDate !== undefined) setStartDate(p.startDate);
             if (p.regularAirTime !== undefined) setRegularAirTime(p.regularAirTime);
             if (p.cycle !== undefined) setCycle(p.cycle);
+            if (p.startEp !== undefined) setStartEp(p.startEp);
             const canUpdateFirstSegTotal = Boolean(p.isCompleted || isCompleted || knownPartsTotal === 0);
             if (p.totalEp !== undefined && canUpdateFirstSegTotal) {
               setFirstSegTotalEp(p.totalEp);
