@@ -531,7 +531,6 @@ function parseRelatedSourcesFromPatch(
       (s) => getSeriesParentKey(s.seriesName) === parentKey && parseSeriesLevels(s.seriesName).hasChild
     );
   const targetHasSubSeries = Boolean(targetLevels.child) || existingHasSubSeries;
-  const seenKeys = new Set<string>();
   const results: ParsedRelatedSourceCandidate[] = [];
 
   list.forEach((entry) => {
@@ -541,10 +540,10 @@ function parseRelatedSourcesFromPatch(
     if (!title) return;
     const titleKey = normalizeSourceCoreTitleKey(title);
     if (!titleKey) return;
-    const type = normalizeSourceType(rec.type) || '漫画';
-    const dedupeKey = `${titleKey}::${type}`;
-    if (seenKeys.has(dedupeKey)) return;
-    seenKeys.add(dedupeKey);
+    const type = normalizeSourceType(rec.type) || normalizeSourceType(title) || '漫画';
+    if (results.some((r) => r.type === type && isSameSourceTitleInSeries(title, r.title, parentKey))) {
+      return;
+    }
 
     const statusRaw = cleanStr(rec.status);
     const status =
@@ -1064,38 +1063,92 @@ export function mergeSourceAiPatch(
     }
   });
 
-  // Recompute totalByKind safely and honor rawPatch.total when newer/higher
+  // Recompute totalByKind safely and honor rawPatch.total when newer/higher (or shrinking blank placeholders)
   const prevMainTotal = Math.max(Number(src.total) || 0, readKindTotal(src, '正卷'));
+  const mainBucket = kindMap.get('正卷') || [];
+  const mainVolCountBeforeTrim = mainBucket.length;
+  const parsedMainTotalRaw =
+    rawPatch.total !== undefined && rawPatch.total !== null && rawPatch.total !== ''
+      ? Math.floor(Number(rawPatch.total))
+      : NaN;
+  const hasValidIncomingTotal =
+    Number.isFinite(parsedMainTotalRaw) && parsedMainTotalRaw >= 1 && parsedMainTotalRaw <= 500;
+  const allowTotalShrink = overwrite || (unitChanged && !hasPopulatedExistingVols);
+
+  if (allowTotalShrink && hasValidIncomingTotal && parsedMainTotalRaw < mainVolCountBeforeTrim) {
+    const isProtectedMainVol = (v: VolumeItem) =>
+      Boolean(
+        (v.name || '').trim() ||
+          (v.date || '').trim() ||
+          (v.intro || '').trim() ||
+          (Array.isArray(v.links) && v.links.length > 0) ||
+          (Array.isArray(v.notes) && v.notes.length > 0) ||
+          v.read
+      );
+    const removeIdxs = new Set<number>();
+    while (mainBucket.length > parsedMainTotalRaw) {
+      const tailIdx = mainBucket[mainBucket.length - 1];
+      if (isProtectedMainVol(existingVols[tailIdx])) break;
+      removeIdxs.add(tailIdx);
+      mainBucket.pop();
+    }
+    if (removeIdxs.size > 0) {
+      const keptVols: VolumeItem[] = [];
+      const indexRemap = new Map<number, number>();
+      existingVols.forEach((v, i) => {
+        if (removeIdxs.has(i)) return;
+        indexRemap.set(i, keptVols.length);
+        keptVols.push(v);
+      });
+      existingVols.length = 0;
+      existingVols.push(...keptVols);
+      kindMap.forEach((bucket, k) => {
+        kindMap.set(
+          k,
+          bucket
+            .map((oldIdx) => indexRemap.get(oldIdx))
+            .filter((n): n is number => n !== undefined)
+        );
+      });
+    }
+  }
+
   const nextTotalByKind: Record<string, number> = { ...(src.totalByKind || {}) };
   VOL_KINDS.forEach((k) => {
     const volCount = kindMap.get(k)?.length || 0;
     const prevCount = readKindTotal(src, k);
     if (volCount > 0 || prevCount > 0) {
-      nextTotalByKind[k] = Math.max(prevCount, volCount);
+      nextTotalByKind[k] = k === '正卷' ? prevCount : Math.max(prevCount, volCount);
     }
   });
   const mainVolCount = kindMap.get('正卷')?.length || 0;
-  let nextTotal = Math.max(prevMainTotal, mainVolCount);
+  let nextTotal =
+    unitChanged && !hasPopulatedExistingVols
+      ? mainVolCount
+      : Math.max(prevMainTotal, mainVolCount);
   let totalBumpedOnly = false;
-  if (rawPatch.total !== undefined && rawPatch.total !== null && rawPatch.total !== '') {
-    const parsedTotal = Math.floor(Number(rawPatch.total));
-    if (Number.isFinite(parsedTotal) && parsedTotal >= 1 && parsedTotal <= 500) {
-      if (parsedTotal > nextTotal) {
-        nextTotal = parsedTotal;
-        totalBumpedOnly = addedVols === 0;
-        changedCount += 1;
-      } else if (
-        (overwrite || (unitChanged && !hasPopulatedExistingVols)) &&
-        parsedTotal >= mainVolCount &&
-        parsedTotal !== nextTotal
-      ) {
-        nextTotal = parsedTotal;
-        if (unitChanged && !hasPopulatedExistingVols && addedVols === 0) {
-          totalBumpedOnly = true;
-        }
-        changedCount += 1;
+  if (hasValidIncomingTotal) {
+    if (parsedMainTotalRaw > nextTotal) {
+      nextTotal = parsedMainTotalRaw;
+      totalBumpedOnly = addedVols === 0;
+      changedCount += 1;
+    } else if (
+      allowTotalShrink &&
+      parsedMainTotalRaw >= mainVolCount &&
+      parsedMainTotalRaw !== nextTotal
+    ) {
+      nextTotal = parsedMainTotalRaw;
+      if (unitChanged && !hasPopulatedExistingVols && addedVols === 0) {
+        totalBumpedOnly = true;
       }
+      changedCount += 1;
     }
+  }
+  if (nextTotal < mainVolCount) {
+    nextTotal = mainVolCount;
+  }
+  if (nextTotal !== prevMainTotal && totalBumpedOnly === false && addedVols === 0 && updatedVols === 0) {
+    changedCount += 1;
   }
   if (nextTotal > 0 || '正卷' in nextTotalByKind) {
     nextTotalByKind['正卷'] = nextTotal;
@@ -2318,9 +2371,11 @@ export function buildAiPatchPreview(
     const volumes: AiPatchVolumeDiff[] = [];
     let addedMainVolCount = 0;
     let highestTargetMainVolNo = 0;
+    let skippedVolCount = 0;
     if (Array.isArray(rawPatch.volumes)) {
       const seenByKind = new Map<string, number>();
       const virtualAdded = new Map<string, number>();
+      const addedPreviewMap = new Map<string, AiPatchVolumeDiff>();
       rawPatch.volumes.forEach((entry) => {
         if (!entry || typeof entry !== 'object') return;
         const ev = entry as Record<string, unknown>;
@@ -2352,6 +2407,13 @@ export function buildAiPatchPreview(
             if (kind === '正卷') {
               highestTargetMainVolNo = Math.max(highestTargetMainVolNo, displayVolNo);
             }
+          } else if (!overwrite) {
+            const wouldReplace =
+              Boolean(diffStrField(volNameLabel, cur.name, ev.name, true)) ||
+              Boolean(diffStrField(volDateLabel, cur.date, ev.date, true, cleanOptionalDate)) ||
+              Boolean(diffStrField('简介', cur.intro, ev.intro, true)) ||
+              Boolean(diffLinksField('链接', cur.links, ev.links, true));
+            if (wouldReplace) skippedVolCount += 1;
           }
         } else {
           const fields: AiPatchFieldDiff[] = [];
@@ -2363,6 +2425,16 @@ export function buildAiPatchPreview(
           push(diffStrField('简介', '', ev.intro, true));
           push(diffLinksField('链接', [], ev.links, true));
           if (fields.length > 0) {
+            const dedupeKey = `${kind}::${displayVolNo}`;
+            const existingNew = addedPreviewMap.get(dedupeKey);
+            if (existingNew) {
+              fields.forEach((f) => {
+                const idx = existingNew.fields.findIndex((ef) => ef.label === f.label);
+                if (idx >= 0) existingNew.fields[idx] = f;
+                else existingNew.fields.push(f);
+              });
+              return;
+            }
             const addedSoFar = (virtualAdded.get(kind) || 0) + 1;
             virtualAdded.set(kind, addedSoFar);
             const shownNo =
@@ -2373,7 +2445,9 @@ export function buildAiPatchPreview(
               addedMainVolCount += 1;
               highestTargetMainVolNo = Math.max(highestTargetMainVolNo, shownNo);
             }
-            volumes.push({ kind, volNo: shownNo, isNew: true, fields });
+            const newItem: AiPatchVolumeDiff = { kind, volNo: shownNo, isNew: true, fields };
+            addedPreviewMap.set(dedupeKey, newItem);
+            volumes.push(newItem);
           }
         }
       });
@@ -2473,6 +2547,7 @@ export function buildAiPatchPreview(
       volumes,
       relatedSources,
       unit: unitLabel,
+      skippedVolCount,
     };
   }
 

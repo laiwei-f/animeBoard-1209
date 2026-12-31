@@ -182,7 +182,12 @@ export function parseSeriesLevels(seriesName?: string): {
   child: string;
   hasChild: boolean;
 } {
-  const full = (seriesName || '').trim() || '未指定系列';
+  const full =
+    (seriesName || '')
+      .trim()
+      .replace(/[\\／]+/g, '/')
+      .replace(/\s*\/\s*/g, '/')
+      .replace(/^\/+|\/+$/g, '') || '未指定系列';
   const slashIdx = full.indexOf('/');
   if (slashIdx <= 0 || slashIdx === full.length - 1) {
     return { full, parent: full, child: '', hasChild: false };

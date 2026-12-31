@@ -276,11 +276,16 @@ export const AiPatchPreviewModal: React.FC<AiPatchPreviewModalProps> = ({
         )}
 
         {!overwrite &&
-          ((preview.skippedDetailCount || 0) > 0 || (preview.skippedEpCount || 0) > 0) && (
+          ((preview.skippedDetailCount || 0) > 0 ||
+            (preview.skippedEpCount || 0) > 0 ||
+            (preview.skippedVolCount || 0) > 0) && (
             <div className="px-5 py-2 bg-amber-50/90 border-b border-amber-200/80 flex items-center justify-between gap-3 flex-wrap shrink-0">
               <span className="text-[11px] text-amber-900">
                 另有{' '}
                 {[
+                  (preview.skippedVolCount || 0) > 0
+                    ? `原作 ${preview.skippedVolCount} ${sourceUnit}`
+                    : '',
                   (preview.skippedEpCount || 0) > 0
                     ? `正篇 ${preview.skippedEpCount} 集`
                     : '',

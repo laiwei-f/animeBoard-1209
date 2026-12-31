@@ -248,7 +248,10 @@ export function evaluatePatchDownloadCandidate(
     return null;
   }
 
-  const skippedCount = (preview.skippedEpCount || 0) + (preview.skippedDetailCount || 0);
+  const skippedCount =
+    (preview.skippedEpCount || 0) +
+    (preview.skippedDetailCount || 0) +
+    (preview.skippedVolCount || 0);
   if (preview.totalChanges <= 0 && skippedCount <= 0) {
     return null;
   }

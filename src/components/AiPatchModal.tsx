@@ -254,16 +254,27 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
 
   useEffect(() => {
     setRelatedSubSeriesOverrides({});
-  }, [relatedIdentityKey]);
-
-  useEffect(() => {
     const list = parsedPreview.preview?.relatedSources || [];
     const next = new Set<number>();
     list.forEach((item) => {
       if (!item.alreadyExists) next.add(item.index);
     });
     setSelectedRelatedIndices(next);
-  }, [relatedIdentityKey, relatedExistsKey]);
+  }, [relatedIdentityKey]);
+
+  useEffect(() => {
+    const list = parsedPreview.preview?.relatedSources || [];
+    const blocked = new Set(list.filter((item) => item.alreadyExists).map((item) => item.index));
+    if (blocked.size === 0) return;
+    setSelectedRelatedIndices((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      blocked.forEach((idx) => {
+        if (next.delete(idx)) changed = true;
+      });
+      return changed ? next : prev;
+    });
+  }, [relatedExistsKey]);
 
   const handleChangeRelatedSubSeries = (index: number, nextSubSeries: string) => {
     setRelatedSubSeriesOverrides((prev) => ({ ...prev, [index]: nextSubSeries }));

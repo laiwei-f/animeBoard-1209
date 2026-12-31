@@ -1126,11 +1126,12 @@ export const SeriesShelfModal: React.FC<SeriesShelfModalProps> = ({
                                 if (dragOverSiblingId === s.id) setDragOverSiblingId(null);
                               }}
                               onDrop={(e) => {
+                                if (!draggingSiblingId || !onReorderSource) return;
                                 e.preventDefault();
-                                const fromId = draggingSiblingId || e.dataTransfer.getData('text/plain');
+                                const fromId = draggingSiblingId;
                                 setDraggingSiblingId(null);
                                 setDragOverSiblingId(null);
-                                if (fromId && fromId !== s.id && onReorderSource) {
+                                if (fromId && fromId !== s.id) {
                                   onReorderSource(fromId, s.id);
                                 }
                               }}
