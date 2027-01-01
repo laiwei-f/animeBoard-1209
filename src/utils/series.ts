@@ -596,12 +596,29 @@ function normSeriesMatchKey(raw?: string): string {
     .replace(/[\s·•・:：\-—_~～()（）[\]【】「」『』"']+/g, '');
 }
 
+function stripSourceMediaSuffix(raw?: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(
+      /\s*[（(][^）)]*(?:游戏|轻小说|小说|漫画|原作|视觉小说|galgame|gal|adv|pc|psp|ps\d|ns|switch|steam|动画|剧场版|漫画版|小说版|游戏版|web版|文库版)[^）)]*[）)]\s*$/gi,
+      ''
+    )
+    .trim();
+}
+
+function getSeriesParentKey(raw?: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  return normSeriesMatchKey(parseSeriesLevels(trimmed).parent);
+}
+
 function expandRangeNums(
   text: string,
   target: Set<number>
 ): void {
-  // Handle explicit ranges like 1~6, 1-6, 1至6, 1到6, 第1卷~第6卷, 卷1~卷3
-  const rangeRe = /(\d+(?:\.\d+)?)\s*(?:卷|话|册|章|集|部|作|季)?\s*[~～\-–—至到]\s*(?:第|卷|话|册|章)?\s*(\d+(?:\.\d+)?)/g;
+  // Handle explicit ranges like 1~6, 1-6, 1至6, 1到6, 第1卷~第6卷, 卷1~卷3, 第1~3线
+  const rangeRe =
+    /(\d+(?:\.\d+)?)\s*(?:卷|话|册|章|集|部|作|季|线|篇|关|幕|回)?\s*[~～\-–—至到]\s*(?:第|卷|话|册|章|线|篇|关|幕|回)?\s*(\d+(?:\.\d+)?)/g;
   let stripped = text;
   let rm: RegExpExecArray | null;
   while ((rm = rangeRe.exec(text)) !== null) {
@@ -645,7 +662,7 @@ export function matchVolEntriesFromRangeText(
   nonMainKinds.forEach((kind) => {
     const kindEsc = kind.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const kindSegRe = new RegExp(
-      `${kindEsc}\\s*第?\\s*\\d+(?:\\s*(?:卷|话|册|章|集|部)?\\s*[~～\\-–—至到、,，/和及]\\s*第?\\s*\\d+)*\\s*(?:卷|话|册|章|集|部)?`,
+      `${kindEsc}\\s*第?\\s*\\d+(?:\\s*(?:卷|话|册|章|集|部|线|篇|关|幕|回)?\\s*[~～\\-–—至到、,，/和及]\\s*第?\\s*\\d+)*\\s*(?:卷|话|册|章|集|部|线|篇|关|幕|回)?`,
       'gi'
     );
     const kindNums = new Set<number>();
@@ -667,10 +684,26 @@ export function matchVolEntriesFromRangeText(
   const cleanedMain = remaining
     .replace(/[（(][^）)]*(?:扩充|相关|原创|参考)[^）)]*[）)]/g, ' ')
     .trim();
-  const hasExplicitUnit = /(第\s*\d+|卷\s*\d+|\d+\s*(?:卷|话|册|章|集|部|作|季)|^\s*\d+(?:\s*[~～\-–—至到、,，/]\s*\d+)*\s*$)/.test(
-    cleanedMain
-  );
-  if (hasExplicitUnit) {
+
+  // Handle full-adaptation phrases common for games & short sources (e.g. 全篇 / 全章 / 序章~终章 / 完整改编)
+  const isFullMainAdaptation =
+    /^(?:全|完整|全部|本篇全部|主线全部|完整改编|全剧|全篇|全章|全卷|全话|全作|全线|全部章节|全部路线|全部剧情|全部正卷|主线全篇|本篇全章|游戏全篇|原作全篇|原作全章)(?:改编|内容|剧情|章节|路线|故事|主线|收录)?$/i.test(
+      cleanedMain
+    ) ||
+    /(?:序章|第\s*0\s*章|第\s*1\s*章)\s*[~～\-–—至到]\s*(?:终章|最终章|完结章|结局|尾声)/i.test(
+      cleanedMain
+    );
+  if (isFullMainAdaptation) {
+    entries.forEach((en) => {
+      if (en.kind === '正卷') pickedIdxSet.add(en.idx);
+    });
+  }
+
+  const hasExplicitUnit =
+    /(第\s*\d+|卷\s*\d+|\d+\s*(?:卷|话|册|章|集|部|作|季|线|篇|关|幕|回)|^\s*\d+(?:\s*[~～\-–—至到、,，/]\s*\d+)*\s*$)/.test(
+      cleanedMain
+    );
+  if (pickedIdxSet.size === 0 && hasExplicitUnit) {
     const mainNums = new Set<number>();
     // Prefer matching explicit unit clauses when present so dates, total counts, and secondary units don't leak in
     const usesHua = entries.some((e) => e.label.includes('话'));
@@ -680,8 +713,8 @@ export function matchVolEntriesFromRangeText(
     const sanitizedForNums = cleanedMain
       .replace(/\b\d{4}\s*年(?:\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?)?/g, ' ')
       .replace(/\d{1,2}\s*月\s*\d{1,2}\s*日/g, ' ')
-      .replace(/(?:全|共|合计|总计)\s*\d+\s*[卷话册集部篇回章]/g, ' ')
-      .replace(/含\s*\d+\s*(?:话|集|篇|章|部|个)/g, ' ')
+      .replace(/(?:全|共|合计|总计)\s*\d+\s*[卷话册集部篇回章线关幕]/g, ' ')
+      .replace(/含\s*\d+\s*(?:话|集|篇|章|部|个|线)/g, ' ')
       .replace(/\d+\s*(?:篇|个)(?:短篇|番外|故事)?/g, (m) => (usesPian ? m : ' '))
       .replace(/第?\s*\d+(?:\s*(?:卷|话|册|章|集|部|季|期)?\s*[~～\-–—至到]\s*(?:第|卷|话|册|章|集|部|季|期)?\s*\d+)?\s*(?:集|期|季)/g, ' ')
       .replace(/第?\s*\d+(?:\s*[~～\-–—至到]\s*(?:第|话)?\s*\d+)?\s*话中?/g, (m) => (usesHua ? m : ' '))
@@ -735,17 +768,28 @@ export function findMatchingSeriesSources(
 ): SeriesSource[] {
   if (!Array.isArray(sources) || sources.length === 0) return [];
   const sKey = normSeriesMatchKey(seriesName);
+  const sParentKey = getSeriesParentKey(seriesName);
   const tKey = normSeriesMatchKey(title);
-  if (!sKey && !tKey) return [];
-  const exact = sources.filter((src) => {
+  const tBaseKey = normSeriesMatchKey(stripSourceMediaSuffix(title));
+  if (!sKey && !sParentKey && !tKey) return [];
+
+  return sources.filter((src) => {
     const srcSeries = normSeriesMatchKey(src.seriesName);
+    const srcParent = getSeriesParentKey(src.seriesName);
     const srcTitle = normSeriesMatchKey(src.title);
+    const srcBaseTitle = normSeriesMatchKey(stripSourceMediaSuffix(src.title));
     if (sKey && srcSeries && srcSeries === sKey) return true;
-    if (sKey && srcTitle && srcTitle === sKey) return true;
-    if (!sKey && tKey && (srcSeries === tKey || srcTitle === tKey)) return true;
+    if (sParentKey && srcParent && srcParent === sParentKey) return true;
+    if (sKey && (srcTitle === sKey || (srcBaseTitle && srcBaseTitle === sKey))) return true;
+    if (sParentKey && (srcTitle === sParentKey || (srcBaseTitle && srcBaseTitle === sParentKey))) {
+      return true;
+    }
+    if (!sKey && tKey) {
+      if (srcSeries === tKey || srcTitle === tKey) return true;
+      if (tBaseKey && srcBaseTitle && srcBaseTitle === tBaseKey) return true;
+    }
     return false;
   });
-  return exact;
 }
 
 export function resolveBestAdaptSource(
@@ -788,7 +832,7 @@ export function resolveBestAdaptSource(
     );
     if (novel) return novel;
   }
-  if (r.includes('章')) {
+  if (/(章|线|关|幕|序章|终章)/.test(r)) {
     const game = candidates.find((s) => s.type === '游戏' || s.unit === '章');
     if (game) return game;
   }
@@ -802,6 +846,7 @@ export function resolveBestAdaptSource(
   return (
     candidates.find((s) => s.type === '轻小说') ||
     candidates.find((s) => s.type === '小说') ||
+    candidates.find((s) => s.type === '游戏') ||
     candidates.find((s) => s.type === '漫画') ||
     candidates[0]
   );

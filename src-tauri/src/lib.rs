@@ -9324,7 +9324,35 @@ fn anime_auto_search_script(
     state.sent = true;
     saveState(state);
     try {
-      window.location.href = 'https://animeshelf-anime-autosearch.invalid/results?data=' + encodeURIComponent(JSON.stringify(payload));
+      var safePayload = {
+        ok: Boolean(payload.ok),
+        searchUrl: String(payload.searchUrl || '').slice(0, 500),
+        siteName: String(payload.siteName || '').slice(0, 60),
+        usedRemoteSearch: Boolean(payload.usedRemoteSearch),
+        error: String(payload.error || '').slice(0, 200),
+        candidates: Array.isArray(payload.candidates)
+          ? payload.candidates.slice(0, 12).map(function(c) {
+              return {
+                title: String(c.title || '').slice(0, 80),
+                url: String(c.url || '').slice(0, 400),
+                coverUrl: String(c.coverUrl || '').slice(0, 300),
+                score: Number(c.score) || 0
+              };
+            })
+          : []
+      };
+      var jsonStr = JSON.stringify(safePayload);
+      if (jsonStr.length > 3500) {
+        safePayload.candidates = safePayload.candidates.map(function(c) {
+          return { title: c.title, url: c.url, coverUrl: '', score: c.score };
+        });
+        jsonStr = JSON.stringify(safePayload);
+      }
+      if (jsonStr.length > 6000) {
+        safePayload.candidates = safePayload.candidates.slice(0, 6);
+        jsonStr = JSON.stringify(safePayload);
+      }
+      window.location.href = 'https://animeshelf-anime-autosearch.invalid/results?data=' + encodeURIComponent(jsonStr);
     } catch (_) {}
   }
 
@@ -9348,7 +9376,10 @@ fn anime_auto_search_script(
       var path = u.pathname || '';
       if (!path || path === '/') return true;
       var hl = u.hostname.toLowerCase().replace(/^www\./, '');
-      if (ORIGIN_HOST && hl !== ORIGIN_HOST && !hl.endsWith('.' + ORIGIN_HOST)) return true;
+      var curHost = (location.hostname || '').toLowerCase().replace(/^www\./, '');
+      var matchesOrigin = ORIGIN_HOST && (hl === ORIGIN_HOST || hl.endsWith('.' + ORIGIN_HOST));
+      var matchesCurrent = curHost && (hl === curHost || hl.endsWith('.' + curHost));
+      if ((ORIGIN_HOST || curHost) && !matchesOrigin && !matchesCurrent) return true;
       var pl = path.toLowerCase();
       var skips = ['/login','/logout','/register','/signup','/signin','/user','/member','/account','/profile','/settings','/search','/vodsearch','/tag/','/tags/','/label/','/type/','/vodtype/','/vodshow/','/category/','/genre/','/about','/privacy','/terms','/rss','/sitemap','/app','/download','/map','/gbook','/comment','/help','/faq','/history','/favorite','/rank','/schedule','/timetable','/leaderboard'];
       for (var i = 0; i < skips.length; i++) {
@@ -9514,9 +9545,19 @@ fn anime_auto_search_script(
         if (location.href !== beforeHref) return;
         var container = inp.closest('form') || inp.parentElement;
         if (container) {
-          var btn = container.querySelector('button[type="submit"], button, [role="button"], input[type="submit"]');
-          if (btn) {
-            try { btn.click(); return; } catch (_) {}
+          var btns = container.querySelectorAll('button[type="submit"], input[type="submit"], button, [role="button"]');
+          var chosen = null;
+          for (var bi = 0; bi < btns.length; bi++) {
+            var b = btns[bi];
+            var bSig = cleanText((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.textContent || '')).toLowerCase();
+            if (/清除|清空|关闭|取消|重置|clear|close|reset|cancel|^[×x✕]$/.test(bSig)) continue;
+            var bType = (b.getAttribute('type') || '').toLowerCase();
+            if (bType === 'submit') { chosen = b; break; }
+            if (/搜索|搜|查找|search|go|submit/.test(bSig)) { chosen = b; break; }
+            if (!chosen) chosen = b;
+          }
+          if (chosen) {
+            try { chosen.click(); return; } catch (_) {}
           }
         }
         var form = inp.closest('form');
@@ -9587,7 +9628,7 @@ fn anime_auto_search_script(
     }
 
     var sinceSubmit = Date.now() - (state.submittedAt || state.startedAt);
-    if (sinceSubmit < 700 && elapsed < 10000) return;
+    if (sinceSubmit < 1100 && elapsed < 10000) return;
 
     var res = collectCandidates();
     if (res.hasMatched) {
@@ -9612,12 +9653,13 @@ fn anime_auto_search_script(
 
     if (elapsed > 11500) {
       clearInterval(timer);
+      var navigated = location.href !== state.startHref;
       sendPayload({
         ok: true,
         searchUrl: location.href,
         siteName: pickSiteName(),
-        usedRemoteSearch: state.submitted,
-        candidates: res.list,
+        usedRemoteSearch: navigated || SKIP_SUBMIT,
+        candidates: navigated || SKIP_SUBMIT ? res.list : [],
         error: ''
       });
     }
