@@ -83,6 +83,7 @@ import type {
   EpisodeInfo,
   ExtraEpisodeDetail,
   FilterStatus,
+  LinkItem,
   OpenerConfig,
   PureAsmrItem,
   PureMangaItem,
@@ -117,12 +118,14 @@ import {
   saveLocalCoverFromDataUrl,
 } from './utils/coverStorage';
 import { formatDate, getNowFormatted } from './utils/date';
+import { hasPlaybackUrl } from './utils/animeSites';
 import {
   downloadBlobFile,
   downloadTextFile,
   getTauriInvoke,
   LOCAL_OPEN_KEY,
   loadOpenerConfig,
+  normalizeLinkList,
   OPENER_KEY,
 } from './utils/links';
 import {
@@ -1243,6 +1246,17 @@ export default function App() {
       mutateAnime(id, (it) => {
         const clamped = Math.min(it.totalEp, Math.max(0, nextWatched));
         return { ...it, watchedEp: clamped, firstSegWatchedEp: clamped };
+      });
+    },
+    [mutateAnime]
+  );
+
+  const handleAddAnimeLink = useCallback(
+    (animeId: string, link: LinkItem) => {
+      mutateAnime(animeId, (it) => {
+        const current = normalizeLinkList(it);
+        if (hasPlaybackUrl(current, link.url)) return it;
+        return { ...it, links: [...current, link] };
       });
     },
     [mutateAnime]
@@ -3505,6 +3519,7 @@ export default function App() {
             onLocateInBoard={handleLocateAnimeInBoard}
             selectedVoiceActors={voiceActorFilters}
             onFilterByVoiceActor={handleFilterByVoiceActorDesktop}
+            onAddAnimeLink={handleAddAnimeLink}
             onCollapse={handleCollapseDesktopInspector}
             onToast={showToast}
           />
@@ -3547,6 +3562,7 @@ export default function App() {
               onLocateInBoard={handleLocateAnimeInBoard}
               selectedVoiceActors={voiceActorFilters}
               onFilterByVoiceActor={handleFilterByVoiceActorMobile}
+              onAddAnimeLink={handleAddAnimeLink}
               onCollapse={handleCloseMobileInspector}
               onToast={showToast}
             />

@@ -9,6 +9,7 @@ import {
   Clapperboard,
   Clock,
   GitBranch,
+  Globe,
   Layers,
   Link2,
   Mic,
@@ -38,6 +39,7 @@ import type {
   VolumeItem,
 } from '../types';
 import { buildAnimeAiPatch, computeAnimeAiPatchMerge, sanitizeFileName } from '../utils/aiPatch';
+import { hasPlaybackUrl } from '../utils/animeSites';
 import { formatDate, isFullDateStr, normalizePartialDate, parsePartialDateForCompare } from '../utils/date';
 import { normalizeLinkList } from '../utils/links';
 import {
@@ -63,6 +65,7 @@ import {
   VOL_KINDS,
 } from '../utils/series';
 import { AiPatchModal } from './AiPatchModal';
+import { AnimeLinkFinderModal } from './AnimeLinkFinderModal';
 import { LinkListEditor } from './ReadLinks';
 import { VolumeEditor } from './VolumeEditor';
 import { ConfirmDialog } from './WipeConfirmModal';
@@ -135,6 +138,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
   const [completedMonth, setCompletedMonth] = useState('');
   const [pendingConfirmCompleted, setPendingConfirmCompleted] = useState(false);
   const [aiPatchOpen, setAiPatchOpen] = useState(false);
+  const [linkFinderOpen, setLinkFinderOpen] = useState(false);
 
   // Schedule & Ep counts
   const [startDate, setStartDate] = useState(formatDate(new Date()));
@@ -176,6 +180,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
 
   useEffect(() => {
     if (!open || !preset) return;
+    setLinkFinderOpen(false);
     if (preset.mode === 'edit' && preset.item) {
       const it = preset.item;
       setEditId(it.id);
@@ -2602,7 +2607,22 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
             </div>
 
             <div className="p-4 space-y-3.5">
-              <div className="bg-sky-50/25 border border-sky-200/70 rounded-lg p-3">
+              <div className="bg-sky-50/25 border border-sky-200/70 rounded-lg p-3 space-y-2.5">
+                {!isPureLit && (
+                  <div className="flex items-center justify-between gap-2 flex-wrap pb-2 border-b border-sky-200/60">
+                    <span className="text-[11px] font-medium text-sky-900">
+                      支持在指定播放站内检索主播放页 / 详情页并自动追加
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setLinkFinderOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-sky-300 text-sky-700 hover:bg-sky-50 text-[11px] font-medium transition-colors"
+                    >
+                      <Globe className="w-3.5 h-3.5" />
+                      站内查找补全
+                    </button>
+                  </div>
+                )}
                 <LinkListEditor links={links} onChange={setLinks} />
               </div>
 
@@ -2788,6 +2808,19 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
             onToast(finalSummary);
             return finalSummary;
           }}
+        />
+      )}
+
+      {linkFinderOpen && (
+        <AnimeLinkFinderModal
+          open={linkFinderOpen}
+          onClose={() => setLinkFinderOpen(false)}
+          defaultKeyword={title}
+          existingLinks={links}
+          onAddLink={(item) =>
+            setLinks((prev) => (hasPlaybackUrl(prev, item.url) ? prev : [...prev, item]))
+          }
+          onToast={onToast}
         />
       )}
     </div>

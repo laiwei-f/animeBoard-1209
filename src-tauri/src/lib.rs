@@ -8659,6 +8659,496 @@ async fn cmd_browse_manga_site(
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimeSiteCandidate {
+    pub title: String,
+    pub url: String,
+    pub cover_url: String,
+    pub score: i32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimeSiteSearchResult {
+    pub ok: bool,
+    pub site_url: String,
+    pub site_name: String,
+    pub search_url: String,
+    pub used_remote_search: bool,
+    pub supports_search: bool,
+    pub candidates: Vec<AnimeSiteCandidate>,
+    pub error: String,
+}
+
+fn normalize_anime_match_text_rust(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn is_skippable_anime_candidate_url_rust(url: &tauri::Url, site_origin_host: &str) -> bool {
+    let path = url.path();
+    if path.is_empty() || path == "/" {
+        return true;
+    }
+    if let Some(h) = url.host_str() {
+        let hl = h.trim_start_matches("www.").to_ascii_lowercase();
+        let ol = site_origin_host.trim_start_matches("www.").to_ascii_lowercase();
+        if !ol.is_empty() && hl != ol && !hl.ends_with(&format!(".{ol}")) {
+            return true;
+        }
+    }
+    let pl = path.to_ascii_lowercase();
+    for skip in [
+        "/login", "/logout", "/register", "/signup", "/signin", "/user", "/member",
+        "/account", "/profile", "/settings", "/search", "/vodsearch", "/tag/", "/tags/",
+        "/label/", "/type/", "/vodtype/", "/vodshow/", "/category/", "/genre/",
+        "/about", "/privacy", "/terms", "/rss", "/sitemap", "/app", "/download",
+        "/map", "/gbook", "/comment", "/help", "/faq", "/history", "/favorite",
+    ] {
+        if pl.contains(skip) {
+            return true;
+        }
+    }
+    for ext in [".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".css", ".js", ".xml", ".json", ".zip", ".apk"] {
+        if pl.ends_with(ext) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_generic_anime_link_title_rust(title: &str) -> bool {
+    let t = title.trim();
+    if t.chars().count() < 2 {
+        return true;
+    }
+    let tl = t.to_ascii_lowercase();
+    matches!(
+        t,
+        "首页" | "主页" | "登录" | "注册" | "退出" | "上一页" | "下一页" | "末页"
+            | "更多" | "返回" | "播放" | "详情" | "立即播放" | "开始播放" | "观看"
+            | "在线观看" | "收藏" | "追番" | "排行" | "排行榜" | "更新" | "最近更新"
+            | "新番" | "番剧" | "动漫" | "电影" | "剧场版" | "资讯" | "留言"
+    ) || matches!(tl.as_str(), "home" | "next" | "prev" | "more" | "play" | "watch" | "login")
+}
+
+fn score_anime_candidate_rust(title: &str, url: &str, cover_url: &str, kw: &str) -> (i32, bool) {
+    let title_norm = normalize_anime_match_text_rust(title);
+    let kw_norm = normalize_anime_match_text_rust(kw);
+    let mut score = 0i32;
+    let mut title_matched = false;
+
+    if !kw_norm.is_empty() && !title_norm.is_empty() {
+        if title_norm == kw_norm {
+            score += 100;
+            title_matched = true;
+        } else if title_norm.contains(&kw_norm) {
+            score += 65;
+            title_matched = true;
+        } else if kw_norm.chars().count() >= 2 && kw_norm.contains(&title_norm) && title_norm.chars().count() >= 2 {
+            score += 40;
+            title_matched = true;
+        } else {
+            let kw_chars: Vec<char> = kw_norm.chars().collect();
+            let mut hits = 0usize;
+            for ch in &kw_chars {
+                if title_norm.contains(*ch) {
+                    hits += 1;
+                }
+            }
+            if !kw_chars.is_empty() && hits * 2 >= kw_chars.len() {
+                score += ((hits as i32 * 25) / kw_chars.len() as i32).max(5);
+                if hits * 3 >= kw_chars.len() * 2 {
+                    title_matched = true;
+                }
+            }
+        }
+    }
+
+    let ul = url.to_ascii_lowercase();
+    if [
+        "/voddetail/", "/detail/", "/bangumi/", "/anime/", "/subject/", "/series/",
+        "/media/", "/show/", "/ss/", "/md/", "/info/",
+    ]
+    .iter()
+    .any(|p| ul.contains(p))
+    {
+        score += 18;
+    } else if ["/vodplay/", "/play/", "/watch/", "/video/", "/v/"]
+        .iter()
+        .any(|p| ul.contains(p))
+    {
+        score += 12;
+    }
+
+    if !cover_url.is_empty() {
+        score += 6;
+    }
+
+    let title_len = title.trim().chars().count();
+    if (2..=40).contains(&title_len) {
+        score += 2;
+    } else if title_len > 80 {
+        score -= 8;
+    }
+
+    (score, title_matched)
+}
+
+fn push_html_anime_candidate_block_rust(
+    out: &mut Vec<AnimeSiteCandidate>,
+    seen_urls: &mut std::collections::HashSet<String>,
+    block: &str,
+    page_url: &tauri::Url,
+    page_url_str: &str,
+    origin_host: &str,
+    kw: &str,
+) {
+    if out.len() >= 120 {
+        return;
+    }
+    let lower = block.to_ascii_lowercase();
+    let mut best_href = String::new();
+    let mut best_title_attr = String::new();
+    let mut best_inner = String::new();
+    let mut best_link_score = -1i32;
+
+    let mut pos = 0;
+    while let Some(rel) = lower[pos..].find("<a") {
+        let start = pos + rel;
+        let after_kw = start + 2;
+        if after_kw < lower.len()
+            && (lower.as_bytes()[after_kw].is_ascii_whitespace()
+                || lower.as_bytes()[after_kw] == b'>')
+        {
+            if let Some(gt_rel) = lower[start..].find('>') {
+                let tag_end = start + gt_rel;
+                let open_tag = &block[start..=tag_end];
+                let close_rel = lower[tag_end + 1..].find("</a>");
+                let inner = if let Some(cr) = close_rel {
+                    &block[tag_end + 1..tag_end + 1 + cr]
+                } else {
+                    ""
+                };
+                let attrs = parse_tag_attrs_simple(open_tag);
+                if let Some(resolved) = attrs
+                    .get("href")
+                    .and_then(|h| resolve_candidate_url_with_base(h, page_url))
+                {
+                    if !is_skippable_site_href_rust(&resolved, page_url_str) {
+                        if let Ok(parsed_cand) = resolved.parse::<tauri::Url>() {
+                            if !is_skippable_anime_candidate_url_rust(&parsed_cand, origin_host) {
+                                let ul = resolved.to_ascii_lowercase();
+                                let mut link_score = 0i32;
+                                if [
+                                    "/voddetail/", "/detail/", "/bangumi/", "/anime/",
+                                    "/subject/", "/series/", "/media/", "/show/", "/ss/", "/md/",
+                                ]
+                                .iter()
+                                .any(|p| ul.contains(p))
+                                {
+                                    link_score += 20;
+                                } else if ["/vodplay/", "/play/", "/watch/", "/video/", "/v/"]
+                                    .iter()
+                                    .any(|p| ul.contains(p))
+                                {
+                                    link_score += 12;
+                                }
+                                let t_attr = attrs.get("title").map(|s| s.trim()).unwrap_or("");
+                                let inner_text = strip_html_tags_to_text(inner);
+                                if !t_attr.is_empty() && !is_generic_anime_link_title_rust(t_attr) {
+                                    link_score += 8;
+                                }
+                                if !is_generic_anime_link_title_rust(&inner_text) {
+                                    link_score += 6;
+                                }
+                                if inner.to_ascii_lowercase().contains("<img") {
+                                    link_score += 4;
+                                }
+                                if link_score > best_link_score {
+                                    best_link_score = link_score;
+                                    best_href = resolved;
+                                    best_title_attr = t_attr.to_string();
+                                    best_inner = inner.to_string();
+                                }
+                            }
+                        }
+                    }
+                }
+                pos = tag_end + 1;
+                continue;
+            }
+        }
+        pos = after_kw;
+    }
+
+    if best_href.is_empty() || seen_urls.contains(&best_href) {
+        return;
+    }
+
+    let mut title = String::new();
+    for h_open in ["<h1", "<h2", "<h3", "<h4", "<h5"] {
+        if let Some(hs) = lower.find(h_open) {
+            if let Some(gt) = lower[hs..].find('>') {
+                let inner_start = hs + gt + 1;
+                let h_close = format!("</{}", &h_open[1..]);
+                if let Some(he) = lower[inner_start..].find(&h_close) {
+                    let cand = strip_html_tags_to_text(&block[inner_start..inner_start + he]);
+                    if !is_generic_anime_link_title_rust(&cand) && cand.chars().count() <= 160 {
+                        title = cand;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if title.is_empty() && !is_generic_anime_link_title_rust(&best_title_attr) {
+        title = best_title_attr.trim().to_string();
+    }
+    if title.is_empty() {
+        let inner_clean = strip_html_tags_to_text(&best_inner);
+        if !is_generic_anime_link_title_rust(&inner_clean) && inner_clean.chars().count() <= 160 {
+            title = inner_clean;
+        }
+    }
+    if title.is_empty() {
+        if let Some(img_start) = lower.find("<img") {
+            if let Some(gt) = lower[img_start..].find('>') {
+                let img_attrs = parse_tag_attrs_simple(&block[img_start..=img_start + gt]);
+                let alt = img_attrs
+                    .get("alt")
+                    .or_else(|| img_attrs.get("title"))
+                    .map(|s| s.trim())
+                    .unwrap_or("");
+                if !is_generic_anime_link_title_rust(alt) && alt.chars().count() <= 160 {
+                    title = alt.to_string();
+                }
+            }
+        }
+    }
+    if is_generic_anime_link_title_rust(&title) {
+        return;
+    }
+
+    let cover_url = pick_img_from_html_block(block, page_url);
+    let (score, _matched) = score_anime_candidate_rust(&title, &best_href, &cover_url, kw);
+    seen_urls.insert(best_href.clone());
+    let clean_title: String = title.trim().chars().take(120).collect();
+
+    out.push(AnimeSiteCandidate {
+        title: clean_title,
+        url: best_href,
+        cover_url,
+        score,
+    });
+}
+
+fn extract_html_anime_candidates_rust(
+    html: &str,
+    page_url: &tauri::Url,
+    origin_host: &str,
+    kw: &str,
+) -> (Vec<AnimeSiteCandidate>, Option<(String, String)>) {
+    let lower = html.to_ascii_lowercase();
+    let page_url_str = page_url.as_str();
+    let mut raw = Vec::new();
+    let mut seen_urls = std::collections::HashSet::new();
+
+    for blk in extract_tag_blocks_rust(html, &lower, "<article", "</article>", 120) {
+        push_html_anime_candidate_block_rust(&mut raw, &mut seen_urls, blk, page_url, page_url_str, origin_host, kw);
+    }
+    for blk in extract_tag_blocks_rust(html, &lower, "<li", "</li>", 180) {
+        push_html_anime_candidate_block_rust(&mut raw, &mut seen_urls, blk, page_url, page_url_str, origin_host, kw);
+    }
+    for blk in extract_tag_blocks_rust(html, &lower, "<tr", "</tr>", 120) {
+        push_html_anime_candidate_block_rust(&mut raw, &mut seen_urls, blk, page_url, page_url_str, origin_host, kw);
+    }
+    if raw.len() < 5 {
+        for blk in extract_tag_blocks_rust(html, &lower, "<a", "</a>", 260) {
+            push_html_anime_candidate_block_rust(&mut raw, &mut seen_urls, blk, page_url, page_url_str, origin_host, kw);
+        }
+    }
+
+    let search_form = detect_html_get_search_form_rust(html, page_url);
+    (raw, search_form)
+}
+
+#[tauri::command]
+async fn cmd_search_anime_site(
+    app: tauri::AppHandle,
+    site_url: String,
+    search_url_template: Option<String>,
+    keyword: String,
+) -> Result<AnimeSiteSearchResult, String> {
+    let kw = keyword.trim().to_string();
+    if kw.is_empty() {
+        return Err("请输入要查找的番剧名称".to_string());
+    }
+    let raw_site = site_url.trim();
+    let raw_tpl = search_url_template.unwrap_or_default().trim().to_string();
+    if raw_site.is_empty() && raw_tpl.is_empty() {
+        return Err("请先配置网站地址".to_string());
+    }
+
+    let normalize_http = |s: &str| -> String {
+        let low = s.to_ascii_lowercase();
+        if low.starts_with("http://") || low.starts_with("https://") {
+            s.to_string()
+        } else {
+            format!("https://{s}")
+        }
+    };
+
+    let base_source = if !raw_site.is_empty() {
+        raw_site
+    } else {
+        raw_tpl.as_str()
+    };
+    let parsed_site: tauri::Url = normalize_http(base_source)
+        .parse()
+        .map_err(|_| "网站地址格式不正确".to_string())?;
+    let host_raw = parsed_site.host_str().unwrap_or("").to_string();
+    let host_clean = host_raw.trim_start_matches("www.").to_ascii_lowercase();
+    let site_origin = format!(
+        "{}://{}{}",
+        parsed_site.scheme(),
+        host_raw,
+        parsed_site
+            .port()
+            .map(|p| format!(":{p}"))
+            .unwrap_or_default()
+    );
+    let default_site_name = if host_clean.is_empty() {
+        host_raw.clone()
+    } else {
+        host_clean.clone()
+    };
+
+    let base_dir = resolve_storage_dir(&app).ok();
+    let tmp_dir = base_dir.clone().unwrap_or_else(std::env::temp_dir);
+    let _ = fs::create_dir_all(&tmp_dir);
+
+    let encoded_kw = percent_encode_uri_component(&kw);
+    let mut used_remote_search = false;
+    let template_to_use = if !raw_tpl.is_empty() && (raw_tpl.contains("{q}") || raw_tpl.contains("%7Bq%7D")) {
+        Some(raw_tpl.clone())
+    } else if raw_site.contains("{q}") || raw_site.contains("%7Bq%7D") {
+        Some(raw_site.to_string())
+    } else {
+        None
+    };
+
+    let target_url = if let Some(tpl) = template_to_use {
+        used_remote_search = true;
+        normalize_http(&tpl)
+            .replace("{q}", &encoded_kw)
+            .replace("%7Bq%7D", &encoded_kw)
+    } else {
+        parsed_site.to_string()
+    };
+
+    let (http_code, _ct, mut final_url_str, mut bytes) = curl_fetch_raw(
+        &target_url,
+        None,
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "4194304",
+        "20",
+        &tmp_dir,
+        base_dir.as_deref(),
+        "anime_site_search",
+    )?;
+
+    if http_code >= 400 {
+        return Ok(AnimeSiteSearchResult {
+            ok: false,
+            site_url: site_origin,
+            site_name: default_site_name,
+            search_url: final_url_str,
+            used_remote_search,
+            supports_search: used_remote_search,
+            candidates: Vec::new(),
+            error: format!("目标网站返回状态码 {http_code}，可能存在反爬验证或需要代理"),
+        });
+    }
+
+    let mut text_body = String::from_utf8_lossy(&bytes).to_string();
+    let mut final_parsed: tauri::Url = final_url_str.parse().unwrap_or_else(|_| parsed_site.clone());
+    let (_t, _a, _c, _d, html_site_name) = extract_html_preview_metadata(&text_body, &final_parsed);
+    let mut site_name = if html_site_name.is_empty() {
+        default_site_name.clone()
+    } else {
+        html_site_name
+    };
+    let (mut candidates, search_form) =
+        extract_html_anime_candidates_rust(&text_body, &final_parsed, &host_raw, &kw);
+    let supports_search = used_remote_search || search_form.is_some();
+
+    if !used_remote_search {
+        if let Some((action_url, param_name)) = search_form {
+            if let Ok(mut search_u) = action_url.parse::<tauri::Url>() {
+                search_u.query_pairs_mut().append_pair(&param_name, &kw);
+                if let Ok((s_code, _sct, s_final, s_bytes)) = curl_fetch_raw(
+                    search_u.as_str(),
+                    Some(&final_url_str),
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "4194304",
+                    "20",
+                    &tmp_dir,
+                    base_dir.as_deref(),
+                    "anime_site_results",
+                ) {
+                    if s_code < 400 && !s_bytes.is_empty() {
+                        used_remote_search = true;
+                        final_url_str = s_final;
+                        bytes = s_bytes;
+                        text_body = String::from_utf8_lossy(&bytes).to_string();
+                        final_parsed = final_url_str.parse().unwrap_or(parsed_site);
+                        let (_t2, _a2, _c2, _d2, hsn2) =
+                            extract_html_preview_metadata(&text_body, &final_parsed);
+                        if !hsn2.is_empty() {
+                            site_name = hsn2;
+                        }
+                        let (next_cands, _) =
+                            extract_html_anime_candidates_rust(&text_body, &final_parsed, &host_raw, &kw);
+                        candidates = next_cands;
+                    }
+                }
+            }
+        }
+    }
+
+    if !used_remote_search {
+        // On a homepage fallback without remote search, keep only actual title matches
+        candidates.retain(|c| score_anime_candidate_rust(&c.title, &c.url, &c.cover_url, &kw).1);
+    } else {
+        let has_strong_match = candidates
+            .iter()
+            .any(|c| score_anime_candidate_rust(&c.title, &c.url, &c.cover_url, &kw).1);
+        if has_strong_match {
+            candidates.retain(|c| {
+                c.score >= 24 || score_anime_candidate_rust(&c.title, &c.url, &c.cover_url, &kw).1
+            });
+        }
+    }
+
+    candidates.sort_by(|a, b| b.score.cmp(&a.score));
+    candidates.truncate(24);
+
+    Ok(AnimeSiteSearchResult {
+        ok: true,
+        site_url: site_origin,
+        site_name,
+        search_url: final_url_str,
+        used_remote_search,
+        supports_search,
+        candidates,
+        error: String::new(),
+    })
+}
+
 #[tauri::command]
 async fn cmd_download_asmr_track(
     app: tauri::AppHandle,
@@ -8984,6 +9474,7 @@ pub fn run() {
             cmd_fetch_remote_image,
             cmd_fetch_manga_preview,
             cmd_browse_manga_site,
+            cmd_search_anime_site,
             cmd_get_asmr_download_dir,
             cmd_change_asmr_download_dir,
             cmd_open_asmr_dir,

@@ -13,6 +13,7 @@ import {
   Film,
   Flag,
   GitBranch,
+  Globe,
   Heart,
   Info,
   Link2,
@@ -36,6 +37,7 @@ import type {
   OpenerConfig,
   SeriesSource,
 } from '../types';
+import { hasPlaybackUrl } from '../utils/animeSites';
 import { formatDate, formatHM, isFullDateStr } from '../utils/date';
 import { isLocalPath, openExternalOrLocalLink } from '../utils/links';
 import {
@@ -55,6 +57,7 @@ import {
   volumeLabel,
   volumeSummaryText,
 } from '../utils/series';
+import { AnimeLinkFinderModal } from './AnimeLinkFinderModal';
 import { LinkListEditor, ReadLinks } from './ReadLinks';
 
 export type InspectorTab = 'overview' | 'episodes' | 'info';
@@ -99,6 +102,7 @@ interface InspectorPanelProps {
   onLocateInBoard?: (id: string) => void;
   selectedVoiceActors?: string[];
   onFilterByVoiceActor?: (va: string) => void;
+  onAddAnimeLink?: (animeId: string, link: LinkItem) => void;
   onCollapse?: () => void;
   onToast: (msg: string) => void;
 }
@@ -172,10 +176,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
   onLocateInBoard,
   selectedVoiceActors = [],
   onFilterByVoiceActor,
+  onAddAnimeLink,
   onCollapse,
   onToast,
 }) => {
   const [editingTarget, setEditingTarget] = useState<EditingEpisodeTarget>(null);
+  const [linkFinderOpen, setLinkFinderOpen] = useState(false);
   const [newNoteText, setNewNoteText] = useState('');
   const [draftTitle, setDraftTitle] = useState('');
   const [draftIntro, setDraftIntro] = useState('');
@@ -256,6 +262,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
 
   useEffect(() => {
     clearHoverPreview();
+    setLinkFinderOpen(false);
   }, [item?.id, activeTab]);
 
   const airDateMap = useMemo(() => {
@@ -2374,9 +2381,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
 
             {/* Links */}
             <div className="border border-zinc-200 rounded-xl p-4 space-y-2.5">
-              <div className="text-xs font-semibold text-zinc-800 inline-flex items-center gap-1.5">
-                <Link2 className="w-3.5 h-3.5 text-sky-600" />
-                观看 / 阅读链接
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-zinc-800 inline-flex items-center gap-1.5 min-w-0">
+                  <Link2 className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                  <span className="truncate">观看 / 阅读链接</span>
+                </div>
+                {!item.isMediaOnly && onAddAnimeLink && (
+                  <button
+                    type="button"
+                    onClick={() => setLinkFinderOpen(true)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-sky-200 bg-sky-50/70 text-[11px] font-medium text-sky-700 hover:bg-sky-100/80 transition-colors shrink-0"
+                    title="在指定播放网站中查找并一键填入主播放页链接"
+                  >
+                    <Globe className="w-3 h-3" />
+                    一键查找补全
+                  </button>
+                )}
               </div>
               {item.resolvedLinks.length > 0 || extraWatchLinkGroups.length > 0 ? (
                 <div className="space-y-2.5">
@@ -2654,6 +2674,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
               </div>
             );
           })(),
+          document.body
+        )}
+      {linkFinderOpen &&
+        onAddAnimeLink &&
+        createPortal(
+          <AnimeLinkFinderModal
+            open={linkFinderOpen}
+            onClose={() => setLinkFinderOpen(false)}
+            defaultKeyword={item.title}
+            existingLinks={item.resolvedLinks}
+            onAddLink={(link) => {
+              if (!hasPlaybackUrl(item.resolvedLinks, link.url)) {
+                onAddAnimeLink(item.id, link);
+              }
+            }}
+            onToast={onToast}
+            footerHint="填入后会立即保存到当前作品的观看链接列表（自动去重）。"
+          />,
           document.body
         )}
     </aside>
