@@ -372,6 +372,17 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
       ...seriesSources.map((s) => (s.seriesName || '').trim()),
     ].filter(Boolean))
   );
+  const currSeriesTrimmed = seriesName.trim();
+  const currSeriesParentKey = currSeriesTrimmed
+    ? parseSeriesLevels(currSeriesTrimmed).parent.toLowerCase()
+    : '';
+  const sameSeriesSources = currSeriesParentKey
+    ? seriesSources.filter((s) => {
+        const candTrimmed = (s.seriesName || '').trim();
+        if (!candTrimmed) return false;
+        return parseSeriesLevels(candTrimmed).parent.toLowerCase() === currSeriesParentKey;
+      })
+    : [];
   const voiceActorOptions = Array.from(
     new Set(animeList.flatMap((a) => normalizeVoiceActors(a)))
   ).sort((a, b) => a.localeCompare(b, 'zh-CN'));
@@ -1330,14 +1341,15 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        const firstSrc = sameSeriesSources[0];
                         setAdaptations((prev) => [
                           ...prev,
                           {
-                            sourceId: seriesSources[0]?.id || '',
-                            sourceType: seriesSources[0]?.type || '轻小说',
-                            sourceTitle: seriesSources[0]?.title || '',
-                            unit: seriesSources[0]?.unit || '卷',
+                            sourceId: firstSrc?.id || '',
+                            sourceType: firstSrc?.type || '轻小说',
+                            sourceTitle: firstSrc?.title || '',
+                            unit: firstSrc?.unit || '卷',
                             rangeText: '',
                             isDiscontinuous: false,
                             note: '',
@@ -1345,8 +1357,8 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                             adaptedVolumes: [],
                             adaptedVolumeIds: [],
                           },
-                        ])
-                      }
+                        ]);
+                      }}
                       className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] bg-white border border-amber-200/90 text-amber-900 rounded-md hover:bg-amber-50"
                     >
                       <Plus className="w-3 h-3" /> 关联已有原作
@@ -1416,11 +1428,27 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                           className="sm:col-span-2 px-2.5 py-1.5 bg-white border border-zinc-200 rounded-md"
                         >
                           <option value="">（手动填写外部原作）</option>
-                          {seriesSources.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              [{s.seriesName || '独立'}] {s.type} · {s.title}
+                          {!currSeriesParentKey && (
+                            <option value="" disabled>
+                              请先填写「所属系列」以筛选同系原作
                             </option>
-                          ))}
+                          )}
+                          {currSeriesParentKey && sameSeriesSources.length === 0 && (
+                            <option value="" disabled>
+                              当前系列暂无原作，可点「新建并关联原作」
+                            </option>
+                          )}
+                          {(() => {
+                            const adOptions =
+                              matchedSrc && !sameSeriesSources.some((s) => s.id === matchedSrc.id)
+                                ? [matchedSrc, ...sameSeriesSources]
+                                : sameSeriesSources;
+                            return adOptions.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                [{s.seriesName || '独立'}] {s.type} · {s.title}
+                              </option>
+                            ));
+                          })()}
                         </select>
 
                         {!ad.sourceId && (
@@ -1804,10 +1832,19 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                     const exMatchedSrc = seriesSources.find((s) => s.id === ex.adaptSourceId);
                     const exVolEntries = getVolEntries(exMatchedSrc);
                     const boundSourceIds = new Set(adaptations.map((ad) => ad.sourceId).filter(Boolean));
-                    const orderedSources = [
-                      ...seriesSources.filter((s) => boundSourceIds.has(s.id)),
-                      ...seriesSources.filter((s) => !boundSourceIds.has(s.id)),
-                    ];
+                    const scopedExSources: SeriesSource[] = [];
+                    const seenExIds = new Set<string>();
+                    const pushExSrc = (s: SeriesSource | undefined) => {
+                      if (!s || seenExIds.has(s.id)) return;
+                      seenExIds.add(s.id);
+                      scopedExSources.push(s);
+                    };
+                    seriesSources.forEach((s) => {
+                      if (boundSourceIds.has(s.id)) pushExSrc(s);
+                    });
+                    sameSeriesSources.forEach((s) => pushExSrc(s));
+                    pushExSrc(exMatchedSrc);
+                    const orderedSources = scopedExSources;
                     return (
                     <div key={i} className="bg-white p-2.5 rounded-lg border border-teal-200/70 space-y-2">
                       <div className="grid grid-cols-2 sm:grid-cols-[76px_96px_1fr_168px_98px_76px] gap-2 items-center">
@@ -2040,7 +2077,7 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                       <div className="space-y-1.5">
                         <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                           <span className="text-[11px] font-medium text-teal-800 shrink-0">改编卷数</span>
-                          {seriesSources.length > 0 && (
+                          {(orderedSources.length > 0 || !currSeriesParentKey) && (
                             <select
                               value={ex.adaptSourceId || ''}
                               onChange={(e) =>
@@ -2055,6 +2092,11 @@ export const AnimeFormModal: React.FC<AnimeFormModalProps> = ({
                               className="sm:max-w-[240px] px-2 py-1 bg-zinc-50/70 border border-zinc-200 rounded text-xs focus:outline-none focus:bg-white focus:border-zinc-400"
                             >
                               <option value="">（关联原作以勾选卷目）</option>
+                              {!currSeriesParentKey && orderedSources.length === 0 && (
+                                <option value="" disabled>
+                                  请先填写「所属系列」以筛选同系原作
+                                </option>
+                              )}
                               {orderedSources.map((s) => (
                                 <option key={s.id} value={s.id}>
                                   {boundSourceIds.has(s.id) ? '★ ' : ''}[{s.seriesName || '独立'}] {s.type} · {s.title}
