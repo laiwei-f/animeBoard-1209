@@ -8659,12 +8659,14 @@ async fn cmd_browse_manga_site(
     })
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnimeSiteCandidate {
     pub title: String,
     pub url: String,
+    #[serde(default)]
     pub cover_url: String,
+    #[serde(default)]
     pub score: i32,
 }
 
@@ -8966,10 +8968,8 @@ fn extract_html_anime_candidates_rust(
     for blk in extract_tag_blocks_rust(html, &lower, "<tr", "</tr>", 120) {
         push_html_anime_candidate_block_rust(&mut raw, &mut seen_urls, blk, page_url, page_url_str, origin_host, kw);
     }
-    if raw.len() < 5 {
-        for blk in extract_tag_blocks_rust(html, &lower, "<a", "</a>", 260) {
-            push_html_anime_candidate_block_rust(&mut raw, &mut seen_urls, blk, page_url, page_url_str, origin_host, kw);
-        }
+    for blk in extract_tag_blocks_rust(html, &lower, "<a", "</a>", 320) {
+        push_html_anime_candidate_block_rust(&mut raw, &mut seen_urls, blk, page_url, page_url_str, origin_host, kw);
     }
 
     let search_form = detect_html_get_search_form_rust(html, page_url);
@@ -9033,9 +9033,11 @@ async fn cmd_search_anime_site(
 
     let encoded_kw = percent_encode_uri_component(&kw);
     let mut used_remote_search = false;
-    let template_to_use = if !raw_tpl.is_empty() && (raw_tpl.contains("{q}") || raw_tpl.contains("%7Bq%7D")) {
+    let tpl_low = raw_tpl.to_ascii_lowercase();
+    let site_low = raw_site.to_ascii_lowercase();
+    let template_to_use = if !raw_tpl.is_empty() && (tpl_low.contains("{q}") || tpl_low.contains("%7bq%7d")) {
         Some(raw_tpl.clone())
-    } else if raw_site.contains("{q}") || raw_site.contains("%7Bq%7D") {
+    } else if site_low.contains("{q}") || site_low.contains("%7bq%7d") {
         Some(raw_site.to_string())
     } else {
         None
@@ -9045,108 +9047,963 @@ async fn cmd_search_anime_site(
         used_remote_search = true;
         normalize_http(&tpl)
             .replace("{q}", &encoded_kw)
+            .replace("{Q}", &encoded_kw)
             .replace("%7Bq%7D", &encoded_kw)
+            .replace("%7bq%7d", &encoded_kw)
     } else {
         parsed_site.to_string()
     };
 
-    let (http_code, _ct, mut final_url_str, mut bytes) = curl_fetch_raw(
+    let target_url_for_fallback = target_url.clone();
+    let skip_submit_for_fallback = used_remote_search;
+    let host_raw_for_fallback = host_raw.clone();
+    let site_origin_for_fallback = site_origin.clone();
+    let default_site_name_for_fallback = default_site_name.clone();
+    let kw_for_fallback = kw.clone();
+
+    let mut stage1_result: Option<AnimeSiteSearchResult> = None;
+    let mut stage1_has_title_match = false;
+    let mut stage1_error = String::new();
+
+    match curl_fetch_raw(
         &target_url,
         None,
         "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "4194304",
-        "20",
+        "15",
         &tmp_dir,
         base_dir.as_deref(),
         "anime_site_search",
-    )?;
+    ) {
+        Ok((http_code, _ct, mut final_url_str, mut bytes)) => {
+            if http_code >= 400 {
+                stage1_error = format!("目标网站返回状态码 {http_code}，可能存在反爬验证或需要代理");
+                stage1_result = Some(AnimeSiteSearchResult {
+                    ok: false,
+                    site_url: site_origin.clone(),
+                    site_name: default_site_name.clone(),
+                    search_url: final_url_str,
+                    used_remote_search,
+                    supports_search: used_remote_search,
+                    candidates: Vec::new(),
+                    error: stage1_error.clone(),
+                });
+            } else {
+                let mut text_body = String::from_utf8_lossy(&bytes).to_string();
+                let mut final_parsed: tauri::Url =
+                    final_url_str.parse().unwrap_or_else(|_| parsed_site.clone());
+                let (_t, _a, _c, _d, html_site_name) =
+                    extract_html_preview_metadata(&text_body, &final_parsed);
+                let mut site_name = if html_site_name.is_empty() {
+                    default_site_name.clone()
+                } else {
+                    html_site_name
+                };
+                let (mut candidates, search_form) =
+                    extract_html_anime_candidates_rust(&text_body, &final_parsed, &host_raw, &kw);
+                let supports_search = used_remote_search || search_form.is_some();
 
-    if http_code >= 400 {
-        return Ok(AnimeSiteSearchResult {
-            ok: false,
-            site_url: site_origin,
-            site_name: default_site_name,
-            search_url: final_url_str,
-            used_remote_search,
-            supports_search: used_remote_search,
-            candidates: Vec::new(),
-            error: format!("目标网站返回状态码 {http_code}，可能存在反爬验证或需要代理"),
-        });
+                if !used_remote_search {
+                    if let Some((action_url, param_name)) = search_form {
+                        if let Ok(mut search_u) = action_url.parse::<tauri::Url>() {
+                            search_u.query_pairs_mut().append_pair(&param_name, &kw);
+                            if let Ok((s_code, _sct, s_final, s_bytes)) = curl_fetch_raw(
+                                search_u.as_str(),
+                                Some(&final_url_str),
+                                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                                "4194304",
+                                "15",
+                                &tmp_dir,
+                                base_dir.as_deref(),
+                                "anime_site_results",
+                            ) {
+                                if s_code < 400 && !s_bytes.is_empty() {
+                                    used_remote_search = true;
+                                    final_url_str = s_final;
+                                    bytes = s_bytes;
+                                    text_body = String::from_utf8_lossy(&bytes).to_string();
+                                    final_parsed = final_url_str.parse().unwrap_or(parsed_site);
+                                    let (_t2, _a2, _c2, _d2, hsn2) =
+                                        extract_html_preview_metadata(&text_body, &final_parsed);
+                                    if !hsn2.is_empty() {
+                                        site_name = hsn2;
+                                    }
+                                    let (next_cands, _) = extract_html_anime_candidates_rust(
+                                        &text_body,
+                                        &final_parsed,
+                                        &host_raw,
+                                        &kw,
+                                    );
+                                    candidates = next_cands;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                stage1_has_title_match = candidates
+                    .iter()
+                    .any(|c| score_anime_candidate_rust(&c.title, &c.url, &c.cover_url, &kw).1);
+
+                if !used_remote_search {
+                    candidates
+                        .retain(|c| score_anime_candidate_rust(&c.title, &c.url, &c.cover_url, &kw).1);
+                } else if stage1_has_title_match {
+                    candidates.retain(|c| {
+                        c.score >= 24
+                            || score_anime_candidate_rust(&c.title, &c.url, &c.cover_url, &kw).1
+                    });
+                }
+
+                candidates.sort_by(|a, b| b.score.cmp(&a.score));
+                candidates.truncate(24);
+
+                stage1_result = Some(AnimeSiteSearchResult {
+                    ok: true,
+                    site_url: site_origin,
+                    site_name,
+                    search_url: final_url_str,
+                    used_remote_search,
+                    supports_search,
+                    candidates,
+                    error: String::new(),
+                });
+            }
+        }
+        Err(err) => {
+            stage1_error = err;
+        }
     }
 
-    let mut text_body = String::from_utf8_lossy(&bytes).to_string();
-    let mut final_parsed: tauri::Url = final_url_str.parse().unwrap_or_else(|_| parsed_site.clone());
-    let (_t, _a, _c, _d, html_site_name) = extract_html_preview_metadata(&text_body, &final_parsed);
-    let mut site_name = if html_site_name.is_empty() {
-        default_site_name.clone()
-    } else {
-        html_site_name
-    };
-    let (mut candidates, search_form) =
-        extract_html_anime_candidates_rust(&text_body, &final_parsed, &host_raw, &kw);
-    let supports_search = used_remote_search || search_form.is_some();
+    // Fast path: SSR HTML search already found matching candidates.
+    if stage1_has_title_match {
+        if let Some(res) = stage1_result {
+            return Ok(res);
+        }
+    }
 
-    if !used_remote_search {
-        if let Some((action_url, param_name)) = search_form {
-            if let Ok(mut search_u) = action_url.parse::<tauri::Url>() {
-                search_u.query_pairs_mut().append_pair(&param_name, &kw);
-                if let Ok((s_code, _sct, s_final, s_bytes)) = curl_fetch_raw(
-                    search_u.as_str(),
-                    Some(&final_url_str),
-                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                    "4194304",
-                    "20",
-                    &tmp_dir,
-                    base_dir.as_deref(),
-                    "anime_site_results",
-                ) {
-                    if s_code < 400 && !s_bytes.is_empty() {
-                        used_remote_search = true;
-                        final_url_str = s_final;
-                        bytes = s_bytes;
-                        text_body = String::from_utf8_lossy(&bytes).to_string();
-                        final_parsed = final_url_str.parse().unwrap_or(parsed_site);
-                        let (_t2, _a2, _c2, _d2, hsn2) =
-                            extract_html_preview_metadata(&text_body, &final_parsed);
-                        if !hsn2.is_empty() {
-                            site_name = hsn2;
+    // Stage 2: Hidden WebView2 JS-rendered DOM auto-search (handles SPA / React / Vue / Next.js sites like /detail/ID).
+    let app_clone = app.clone();
+    let final_site_origin = site_origin_for_fallback.clone();
+    let final_site_name = default_site_name_for_fallback.clone();
+    let final_target_url = target_url_for_fallback.clone();
+    let stage2_res = tauri::async_runtime::spawn_blocking(move || {
+        run_hidden_webview_anime_search(
+            app_clone,
+            &target_url_for_fallback,
+            &site_origin_for_fallback,
+            &default_site_name_for_fallback,
+            &host_raw_for_fallback,
+            &kw_for_fallback,
+            skip_submit_for_fallback,
+        )
+    })
+    .await
+    .map_err(|e| format!("后台自动检索任务失败: {e}"))?;
+
+    if let Some(mut s2) = stage2_res {
+        if s2.ok && !s2.candidates.is_empty() {
+            for c in &mut s2.candidates {
+                c.score = score_anime_candidate_rust(&c.title, &c.url, &c.cover_url, &kw).0;
+            }
+            let has_match = s2
+                .candidates
+                .iter()
+                .any(|c| score_anime_candidate_rust(&c.title, &c.url, &c.cover_url, &kw).1);
+            if has_match {
+                s2.candidates.retain(|c| {
+                    c.score >= 24
+                        || score_anime_candidate_rust(&c.title, &c.url, &c.cover_url, &kw).1
+                });
+            }
+            s2.candidates.sort_by(|a, b| b.score.cmp(&a.score));
+            s2.candidates.truncate(24);
+            return Ok(s2);
+        }
+        if stage1_result.is_none() || !stage1_result.as_ref().map(|r| r.ok).unwrap_or(false) {
+            return Ok(s2);
+        }
+    }
+
+    if let Some(res) = stage1_result {
+        return Ok(res);
+    }
+
+    Ok(AnimeSiteSearchResult {
+        ok: false,
+        site_url: final_site_origin,
+        site_name: final_site_name,
+        search_url: final_target_url,
+        used_remote_search: skip_submit_for_fallback,
+        supports_search: skip_submit_for_fallback,
+        candidates: Vec::new(),
+        error: if stage1_error.is_empty() {
+            "未能自动获取搜索结果，可尝试点击「内置窗口抓链」".to_string()
+        } else {
+            stage1_error
+        },
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AnimeAutoSearchJsPayload {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    search_url: String,
+    #[serde(default)]
+    site_name: String,
+    #[serde(default)]
+    used_remote_search: bool,
+    #[serde(default)]
+    candidates: Vec<AnimeSiteCandidate>,
+    #[serde(default)]
+    error: String,
+}
+
+fn auto_search_webview_lock() -> &'static std::sync::Mutex<()> {
+    static L: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    L.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+fn auto_search_run_seq() -> u64 {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn anime_auto_search_script(
+    run_id: u64,
+    keyword: &str,
+    skip_submit: bool,
+    origin_host: &str,
+) -> String {
+    let kw_json = serde_json::to_string(keyword.trim()).unwrap_or_else(|_| "\"\"".to_string());
+    let host_json = serde_json::to_string(origin_host.trim()).unwrap_or_else(|_| "\"\"".to_string());
+    let skip_json = if skip_submit { "true" } else { "false" };
+    let run_key = format!("__atp_auto_search_{run_id}");
+    let run_key_json = serde_json::to_string(&run_key).unwrap_or_else(|_| "\"__atp_auto_search\"".to_string());
+    let tpl = r#"(function() {
+  if (window !== window.top) return;
+  if (window.__atpAutoSearchRunning) return;
+  window.__atpAutoSearchRunning = true;
+
+  var KEYWORD = __ATP_KW__;
+  var ORIGIN_HOST = __ATP_HOST__.toLowerCase().replace(/^www\./, '');
+  var SKIP_SUBMIT = __ATP_SKIP__;
+  var RUN_KEY = __ATP_RUN_KEY__;
+
+  function loadState() {
+    try {
+      var raw = sessionStorage.getItem(RUN_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch (_) {}
+    return { submitted: SKIP_SUBMIT, startHref: location.href, startedAt: Date.now(), sent: false, matchedAt: 0 };
+  }
+
+  function saveState(st) {
+    try { sessionStorage.setItem(RUN_KEY, JSON.stringify(st)); } catch (_) {}
+  }
+
+  var state = loadState();
+  if (state.sent) return;
+  saveState(state);
+
+  function cleanText(s) {
+    return String(s || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function normMatch(s) {
+    return cleanText(s).toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+  }
+
+  var KW_NORM = normMatch(KEYWORD);
+
+  function sendPayload(payload) {
+    if (state.sent) return;
+    state.sent = true;
+    saveState(state);
+    try {
+      window.location.href = 'https://animeshelf-anime-autosearch.invalid/results?data=' + encodeURIComponent(JSON.stringify(payload));
+    } catch (_) {}
+  }
+
+  function isGenericTitle(t) {
+    var s = cleanText(t);
+    if (s.length < 2) return true;
+    var bad = {
+      '首页':1,'主页':1,'登录':1,'注册':1,'退出':1,'上一页':1,'下一页':1,'末页':1,
+      '更多':1,'返回':1,'播放':1,'详情':1,'立即播放':1,'开始播放':1,'开始观看':1,
+      '观看':1,'在线观看':1,'收藏':1,'追番':1,'找番':1,'排行':1,'排行榜':1,
+      '时间表':1,'更新':1,'最近更新':1,'新番':1,'番剧':1,'动漫':1,'电影':1,
+      '剧场版':1,'资讯':1,'留言':1,'home':1,'next':1,'prev':1,'more':1,'play':1,'watch':1,'login':1
+    };
+    return Boolean(bad[s] || bad[s.toLowerCase()]);
+  }
+
+  function isSkippableUrl(urlStr) {
+    try {
+      var u = new URL(urlStr, location.href);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return true;
+      var path = u.pathname || '';
+      if (!path || path === '/') return true;
+      var hl = u.hostname.toLowerCase().replace(/^www\./, '');
+      if (ORIGIN_HOST && hl !== ORIGIN_HOST && !hl.endsWith('.' + ORIGIN_HOST)) return true;
+      var pl = path.toLowerCase();
+      var skips = ['/login','/logout','/register','/signup','/signin','/user','/member','/account','/profile','/settings','/search','/vodsearch','/tag/','/tags/','/label/','/type/','/vodtype/','/vodshow/','/category/','/genre/','/about','/privacy','/terms','/rss','/sitemap','/app','/download','/map','/gbook','/comment','/help','/faq','/history','/favorite','/rank','/schedule','/timetable','/leaderboard'];
+      for (var i = 0; i < skips.length; i++) {
+        if (pl.indexOf(skips[i]) !== -1) return true;
+      }
+      if (/\.(jpg|jpeg|png|gif|webp|svg|css|js|xml|json|zip|apk)$/i.test(pl)) return true;
+      return false;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  function pickTitleFromAnchor(a) {
+    var innerEl = a.querySelector('h1,h2,h3,h4,h5,[class*="title"],[class*="name"]');
+    if (innerEl) {
+      var it = cleanText(innerEl.textContent);
+      if (it && !isGenericTitle(it) && it.length <= 160) return it;
+    }
+    var attrT = cleanText(a.getAttribute('title') || '');
+    if (attrT && !isGenericTitle(attrT) && attrT.length <= 160) return attrT;
+    var textT = cleanText(a.innerText || a.textContent || '');
+    if (textT && !isGenericTitle(textT) && textT.length <= 120) return textT;
+    var img = a.querySelector('img');
+    if (img) {
+      var alt = cleanText(img.getAttribute('alt') || img.getAttribute('title') || '');
+      if (alt && !isGenericTitle(alt) && alt.length <= 160) return alt;
+    }
+    var p = a.parentElement;
+    if (p && p.querySelectorAll('a[href]').length <= 4) {
+      var pEl = p.querySelector('h1,h2,h3,h4,h5,[class*="title"],[class*="name"]');
+      if (pEl) {
+        var pt = cleanText(pEl.textContent);
+        if (pt && !isGenericTitle(pt) && pt.length <= 160) return pt;
+      }
+    }
+    return '';
+  }
+
+  function pickCoverFromAnchor(a) {
+    var img = a.querySelector('img');
+    if (!img && a.parentElement && a.parentElement.querySelectorAll('a[href]').length <= 4) {
+      img = a.parentElement.querySelector('img');
+    }
+    if (!img) return '';
+    var src = img.getAttribute('data-original') || img.getAttribute('data-src') || img.currentSrc || img.getAttribute('src') || '';
+    if (!src || /^data:image\/svg/i.test(src)) return '';
+    try { return new URL(src, location.href).href; } catch (_) { return ''; }
+  }
+
+  function scoreCandidate(title, urlStr, coverUrl) {
+    var tn = normMatch(title);
+    var score = 0;
+    var matched = false;
+    if (KW_NORM && tn) {
+      if (tn === KW_NORM) {
+        score += 100;
+        matched = true;
+      } else if (tn.indexOf(KW_NORM) !== -1) {
+        score += 65;
+        matched = true;
+      } else if (KW_NORM.length >= 2 && tn.length >= 2 && KW_NORM.indexOf(tn) !== -1) {
+        score += 40;
+        matched = true;
+      } else {
+        var hits = 0;
+        for (var i = 0; i < KW_NORM.length; i++) {
+          if (tn.indexOf(KW_NORM[i]) !== -1) hits++;
+        }
+        if (KW_NORM.length > 0 && hits * 2 >= KW_NORM.length) {
+          score += Math.max(5, Math.floor((hits * 25) / KW_NORM.length));
+          if (hits * 3 >= KW_NORM.length * 2) matched = true;
+        }
+      }
+    }
+    var ul = urlStr.toLowerCase();
+    if (/\/(voddetail|detail|bangumi|anime|subject|series|media|show|ss|md|info)\//.test(ul)) {
+      score += 18;
+    } else if (/\/(vodplay|play|watch|video|v)\//.test(ul)) {
+      score += 12;
+    }
+    if (coverUrl) score += 6;
+    if (title.length >= 2 && title.length <= 40) score += 2;
+    return { score: score, matched: matched };
+  }
+
+  function collectCandidates() {
+    var anchors = document.querySelectorAll('a[href]');
+    var seen = {};
+    var out = [];
+    var hasMatched = false;
+    for (var i = 0; i < anchors.length && i < 600; i++) {
+      var a = anchors[i];
+      var rawHref = a.getAttribute('href') || '';
+      if (!rawHref || rawHref.charAt(0) === '#' || /^javascript:/i.test(rawHref)) continue;
+      var abs = '';
+      try { abs = new URL(rawHref, location.href).href; } catch (_) { continue; }
+      var key = abs.replace(/#.*$/, '').replace(/\/+$/, '').toLowerCase();
+      if (seen[key] || isSkippableUrl(abs)) continue;
+      var title = pickTitleFromAnchor(a);
+      if (!title) continue;
+      var coverUrl = pickCoverFromAnchor(a);
+      var sc = scoreCandidate(title, abs, coverUrl);
+      if (!sc.matched && sc.score < 18) continue;
+      seen[key] = true;
+      if (sc.matched) hasMatched = true;
+      out.push({ title: title.slice(0, 120), url: abs, coverUrl: coverUrl, score: sc.score });
+    }
+    out.sort(function(x, y) { return y.score - x.score; });
+    return { list: out.slice(0, 24), hasMatched: hasMatched };
+  }
+
+  function findSearchInput() {
+    var inputs = document.querySelectorAll('input');
+    var best = null;
+    var bestScore = 0;
+    for (var i = 0; i < inputs.length; i++) {
+      var inp = inputs[i];
+      var tp = (inp.getAttribute('type') || 'text').toLowerCase();
+      if (/^(hidden|password|email|checkbox|radio|file|submit|button|reset|image)$/.test(tp)) continue;
+      var rect = inp.getBoundingClientRect();
+      if (rect.width < 30 || rect.height < 16) continue;
+      var s = 0;
+      if (tp === 'search') s += 45;
+      var nameId = ((inp.getAttribute('name') || '') + ' ' + (inp.getAttribute('id') || '')).toLowerCase();
+      if (/\b(wd|q|k|kw|key|keyword|search|query|title|word|s)\b/.test(nameId)) s += 35;
+      var ph = ((inp.getAttribute('placeholder') || '') + ' ' + (inp.getAttribute('aria-label') || '')).toLowerCase();
+      if (/搜索|搜番|番剧|动漫|影片|查找|search|find/.test(ph)) s += 40;
+      if (inp.closest('form')) s += 10;
+      if (s > bestScore) {
+        bestScore = s;
+        best = inp;
+      }
+    }
+    return bestScore >= 30 ? best : null;
+  }
+
+  function submitSearch(inp) {
+    state.submitted = true;
+    state.startHref = location.href;
+    state.submittedAt = Date.now();
+    saveState(state);
+
+    var nativeSetter = null;
+    try {
+      var desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+      if (desc && desc.set) nativeSetter = desc.set;
+    } catch (_) {}
+
+    inp.focus();
+    if (nativeSetter) nativeSetter.call(inp, KEYWORD);
+    else inp.value = KEYWORD;
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+
+    setTimeout(function() {
+      var beforeHref = location.href;
+      var evInit = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+      inp.dispatchEvent(new KeyboardEvent('keydown', evInit));
+      inp.dispatchEvent(new KeyboardEvent('keypress', evInit));
+      inp.dispatchEvent(new KeyboardEvent('keyup', evInit));
+
+      setTimeout(function() {
+        if (location.href !== beforeHref) return;
+        var container = inp.closest('form') || inp.parentElement;
+        if (container) {
+          var btn = container.querySelector('button[type="submit"], button, [role="button"], input[type="submit"]');
+          if (btn) {
+            try { btn.click(); return; } catch (_) {}
+          }
+        }
+        var form = inp.closest('form');
+        if (form) {
+          try {
+            if (typeof form.requestSubmit === 'function') form.requestSubmit();
+            else form.submit();
+          } catch (_) {}
+        }
+      }, 280);
+    }, 80);
+  }
+
+  function pickSiteName() {
+    var meta = document.querySelector('meta[property="og:site_name"]');
+    if (meta) {
+      var st = cleanText(meta.getAttribute('content') || '');
+      if (st && st.length <= 60) return st;
+    }
+    return location.hostname.replace(/^www\./i, '');
+  }
+
+  function isChallengePage() {
+    var title = (document.title || '').toLowerCase();
+    var bodyText = ((document.body && document.body.innerText) || '').slice(0, 1200).toLowerCase();
+    return /just a moment|attention required|verify you are human|checking your browser|cf-challenge/.test(title + ' ' + bodyText);
+  }
+
+  var timer = setInterval(function() {
+    if (state.sent) {
+      clearInterval(timer);
+      return;
+    }
+    var elapsed = Date.now() - state.startedAt;
+
+    if (isChallengePage() && elapsed > 4500) {
+      clearInterval(timer);
+      sendPayload({
+        ok: false,
+        searchUrl: location.href,
+        siteName: pickSiteName(),
+        usedRemoteSearch: state.submitted,
+        candidates: [],
+        error: '目标网站开启了人机验证盾，请改用「内置窗口抓链」过验证后点填入'
+      });
+      return;
+    }
+
+    if (!state.submitted) {
+      var inp = findSearchInput();
+      if (inp) {
+        submitSearch(inp);
+        return;
+      }
+      if (elapsed > 5500) {
+        clearInterval(timer);
+        var fallback = collectCandidates();
+        sendPayload({
+          ok: true,
+          searchUrl: location.href,
+          siteName: pickSiteName(),
+          usedRemoteSearch: false,
+          candidates: fallback.hasMatched ? fallback.list.filter(function(c) { return c.score >= 24; }) : [],
+          error: ''
+        });
+      }
+      return;
+    }
+
+    var sinceSubmit = Date.now() - (state.submittedAt || state.startedAt);
+    if (sinceSubmit < 700 && elapsed < 10000) return;
+
+    var res = collectCandidates();
+    if (res.hasMatched) {
+      if (!state.matchedAt) {
+        state.matchedAt = Date.now();
+        saveState(state);
+        return;
+      }
+      if (Date.now() - state.matchedAt >= 600 || elapsed > 10500) {
+        clearInterval(timer);
+        sendPayload({
+          ok: true,
+          searchUrl: location.href,
+          siteName: pickSiteName(),
+          usedRemoteSearch: true,
+          candidates: res.list,
+          error: ''
+        });
+      }
+      return;
+    }
+
+    if (elapsed > 11500) {
+      clearInterval(timer);
+      sendPayload({
+        ok: true,
+        searchUrl: location.href,
+        siteName: pickSiteName(),
+        usedRemoteSearch: state.submitted,
+        candidates: res.list,
+        error: ''
+      });
+    }
+  }, 450);
+})();"#;
+    tpl.replace("__ATP_KW__", &kw_json)
+        .replace("__ATP_HOST__", &host_json)
+        .replace("__ATP_SKIP__", skip_json)
+        .replace("__ATP_RUN_KEY__", &run_key_json)
+}
+
+fn run_hidden_webview_anime_search(
+    app: tauri::AppHandle,
+    target_url: &str,
+    site_origin: &str,
+    default_site_name: &str,
+    origin_host: &str,
+    keyword: &str,
+    skip_submit: bool,
+) -> Option<AnimeSiteSearchResult> {
+    let _guard = auto_search_webview_lock().lock().ok()?;
+    let parsed_url: tauri::Url = target_url.parse().ok()?;
+    let run_id = auto_search_run_seq();
+    let label = format!("anime-auto-search-{run_id}");
+
+    let (tx, rx) = std::sync::mpsc::channel::<AnimeAutoSearchJsPayload>();
+    let tx_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+    let script = anime_auto_search_script(run_id, keyword, skip_submit, origin_host);
+
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        &app,
+        label.as_str(),
+        tauri::WebviewUrl::External(parsed_url),
+    )
+    .title("站内自动搜索")
+    .inner_size(1200.0, 800.0)
+    .visible(false)
+    .initialization_script(&script)
+    .on_navigation(move |nav_url| {
+        if nav_url.host_str() == Some("animeshelf-anime-autosearch.invalid") {
+            if let Some(query) = nav_url.query() {
+                for pair in query.split('&') {
+                    if let Some(raw_data) = pair.strip_prefix("data=") {
+                        let decoded = percent_decode_utf8(raw_data);
+                        if let Ok(payload) = serde_json::from_str::<AnimeAutoSearchJsPayload>(&decoded) {
+                            if let Ok(mut g) = tx_slot.lock() {
+                                if let Some(sender) = g.take() {
+                                    let _ = sender.send(payload);
+                                }
+                            }
                         }
-                        let (next_cands, _) =
-                            extract_html_anime_candidates_rust(&text_body, &final_parsed, &host_raw, &kw);
-                        candidates = next_cands;
+                        break;
                     }
                 }
             }
+            return false;
         }
+        true
+    })
+    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0");
+
+    if let Ok(webview_dir) = resolve_webview_data_dir(&app) {
+        builder = builder.data_directory(webview_dir);
     }
 
-    if !used_remote_search {
-        // On a homepage fallback without remote search, keep only actual title matches
-        candidates.retain(|c| score_anime_candidate_rust(&c.title, &c.url, &c.cover_url, &kw).1);
+    if builder.build().is_err() {
+        return None;
+    }
+
+    let recv = rx.recv_timeout(std::time::Duration::from_secs(15));
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.close();
+    }
+
+    match recv {
+        Ok(payload) => Some(AnimeSiteSearchResult {
+            ok: payload.ok,
+            site_url: site_origin.to_string(),
+            site_name: if payload.site_name.trim().is_empty() {
+                default_site_name.to_string()
+            } else {
+                payload.site_name
+            },
+            search_url: if payload.search_url.trim().is_empty() {
+                target_url.to_string()
+            } else {
+                payload.search_url
+            },
+            used_remote_search: payload.used_remote_search,
+            supports_search: true,
+            candidates: payload.candidates,
+            error: payload.error,
+        }),
+        Err(_) => Some(AnimeSiteSearchResult {
+            ok: false,
+            site_url: site_origin.to_string(),
+            site_name: default_site_name.to_string(),
+            search_url: target_url.to_string(),
+            used_remote_search: skip_submit,
+            supports_search: skip_submit,
+            candidates: Vec::new(),
+            error: "自动渲染检索超时，可能存在验证盾或站点加载过慢，可改用「内置窗口抓链」".to_string(),
+        }),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimePlayLinkPick {
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub site_name: String,
+}
+
+fn pending_anime_link_picks_queue() -> &'static std::sync::Mutex<Vec<AnimePlayLinkPick>> {
+    static Q: std::sync::OnceLock<std::sync::Mutex<Vec<AnimePlayLinkPick>>> =
+        std::sync::OnceLock::new();
+    Q.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+fn anime_link_pick_script(target_keyword: &str) -> String {
+    let kw_json = serde_json::to_string(target_keyword.trim()).unwrap_or_else(|_| "\"\"".to_string());
+    let tpl = r#"(function() {
+  if (window !== window.top) return;
+  if (window.__atpAnimeLinkPickerInstalled) return;
+  window.__atpAnimeLinkPickerInstalled = true;
+  var TARGET_KW = __ATP_TARGET_KW_JSON__;
+
+  function cleanText(s) {
+    return String(s || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function copyText(txt) {
+    if (!txt) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).catch(function() {
+        fallbackCopy(txt);
+      });
     } else {
-        let has_strong_match = candidates
-            .iter()
-            .any(|c| score_anime_candidate_rust(&c.title, &c.url, &c.cover_url, &kw).1);
-        if has_strong_match {
-            candidates.retain(|c| {
-                c.score >= 24 || score_anime_candidate_rust(&c.title, &c.url, &c.cover_url, &kw).1
+      fallbackCopy(txt);
+    }
+  }
+
+  function fallbackCopy(txt) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = txt;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;';
+      (document.body || document.documentElement).appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    } catch (_) {}
+  }
+
+  function pickPageTitle() {
+    var h1 = document.querySelector('h1');
+    if (h1) {
+      var ht = cleanText(h1.textContent);
+      if (ht && ht.length >= 2 && ht.length <= 160) return ht;
+    }
+    var og = document.querySelector('meta[property="og:title"]');
+    if (og) {
+      var ot = cleanText(og.getAttribute('content') || '');
+      if (ot && ot.length >= 2) return ot.slice(0, 160);
+    }
+    return cleanText(document.title).slice(0, 160);
+  }
+
+  function pickSiteName() {
+    var meta = document.querySelector('meta[property="og:site_name"]');
+    if (meta) {
+      var st = cleanText(meta.getAttribute('content') || '');
+      if (st && st.length <= 60) return st;
+    }
+    return location.hostname.replace(/^www\./i, '');
+  }
+
+  function mountToolbar() {
+    if (document.getElementById('__atp_anime_link_picker_host')) return;
+    var rootHost = document.createElement('div');
+    rootHost.id = '__atp_anime_link_picker_host';
+    rootHost.style.cssText = 'position:fixed!important;right:16px!important;bottom:16px!important;z-index:2147483647!important;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif!important;';
+    var shadow = rootHost.attachShadow ? rootHost.attachShadow({ mode: 'open' }) : rootHost;
+    var collapsed = false;
+    var resetTimer = null;
+
+    var wrap = document.createElement('div');
+    wrap.style.cssText = 'display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:14px;background:rgba(15,23,42,0.92);backdrop-filter:blur(10px);box-shadow:0 8px 28px rgba(0,0,0,0.35);border:1px solid rgba(255,255,255,0.16);color:#fff;font-size:12px;';
+
+    function mkIconBtn(label, title, onClick) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = label;
+      btn.title = title;
+      btn.style.cssText = 'width:28px;height:28px;border-radius:8px;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.08);color:#e2e8f0;cursor:pointer;font-size:13px;display:inline-flex;align-items:center;justify-content:center;padding:0;line-height:1;';
+      btn.onmouseenter = function() { btn.style.background = 'rgba(255,255,255,0.18)'; };
+      btn.onmouseleave = function() { btn.style.background = 'rgba(255,255,255,0.08)'; };
+      btn.onclick = onClick;
+      return btn;
+    }
+
+    var backBtn = mkIconBtn('←', '后退', function() { history.back(); });
+    var fwdBtn = mkIconBtn('→', '前进', function() { history.forward(); });
+    var refBtn = mkIconBtn('↻', '刷新', function() { location.reload(); });
+
+    var copyBtn = null;
+    if (TARGET_KW) {
+      copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.textContent = '复制番名';
+      copyBtn.title = '复制：' + TARGET_KW;
+      copyBtn.style.cssText = 'height:28px;padding:0 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.1);color:#f1f5f9;font-size:12px;cursor:pointer;white-space:nowrap;';
+      copyBtn.onclick = function() {
+        copyText(TARGET_KW);
+        copyBtn.textContent = '✓ 已复制';
+        setTimeout(function() { copyBtn.textContent = '复制番名'; }, 1400);
+      };
+    }
+
+    var pickBtn = document.createElement('button');
+    pickBtn.type = 'button';
+    pickBtn.textContent = '★ 填入此页链接';
+    pickBtn.style.cssText = 'height:28px;padding:0 12px;border-radius:8px;border:none;background:linear-gradient(135deg,#0284c7,#2563eb);color:#fff;font-weight:600;font-size:12px;cursor:pointer;white-space:nowrap;box-shadow:0 2px 10px rgba(37,99,235,0.4);';
+    pickBtn.onclick = function() {
+      var payload = {
+        url: location.href,
+        title: pickPageTitle(),
+        siteName: pickSiteName()
+      };
+      pickBtn.textContent = '✓ 已填入软件';
+      pickBtn.style.background = 'linear-gradient(135deg,#10b981,#059669)';
+      if (resetTimer) clearTimeout(resetTimer);
+      resetTimer = setTimeout(function() {
+        pickBtn.textContent = '★ 填入此页链接';
+        pickBtn.style.background = 'linear-gradient(135deg,#0284c7,#2563eb)';
+      }, 2200);
+      window.location.href = 'https://animeshelf-anime-link.invalid/pick?data=' + encodeURIComponent(JSON.stringify(payload));
+    };
+
+    var toggleBtn = mkIconBtn('—', '收起浮窗', function() {
+      collapsed = !collapsed;
+      if (collapsed) {
+        backBtn.style.display = 'none';
+        fwdBtn.style.display = 'none';
+        refBtn.style.display = 'none';
+        if (copyBtn) copyBtn.style.display = 'none';
+        pickBtn.style.display = 'none';
+        toggleBtn.textContent = '★ 抓链';
+        toggleBtn.style.width = 'auto';
+        toggleBtn.style.padding = '0 10px';
+      } else {
+        backBtn.style.display = 'inline-flex';
+        fwdBtn.style.display = 'inline-flex';
+        refBtn.style.display = 'inline-flex';
+        if (copyBtn) copyBtn.style.display = 'inline-flex';
+        pickBtn.style.display = 'inline-flex';
+        toggleBtn.textContent = '—';
+        toggleBtn.style.width = '28px';
+        toggleBtn.style.padding = '0';
+      }
+    });
+
+    wrap.appendChild(backBtn);
+    wrap.appendChild(fwdBtn);
+    wrap.appendChild(refBtn);
+    if (copyBtn) wrap.appendChild(copyBtn);
+    wrap.appendChild(pickBtn);
+    wrap.appendChild(toggleBtn);
+    shadow.appendChild(wrap);
+    (document.body || document.documentElement).appendChild(rootHost);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', mountToolbar, { once: true });
+  } else {
+    mountToolbar();
+  }
+  setInterval(function() {
+    if ((document.body || document.documentElement) && !document.getElementById('__atp_anime_link_picker_host')) {
+      mountToolbar();
+    }
+  }, 1500);
+})();"#;
+    tpl.replace("__ATP_TARGET_KW_JSON__", &kw_json)
+}
+
+#[tauri::command]
+async fn cmd_open_anime_link_picker_window(
+    app: tauri::AppHandle,
+    url: String,
+    title: String,
+    target_keyword: String,
+) -> Result<(), String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return Err("仅支持打开 http/https 播放网站".to_string());
+    }
+    let parsed_url: tauri::Url = trimmed
+        .parse()
+        .map_err(|e| format!("播放网站地址解析失败: {e}"))?;
+
+    let win_title = if target_keyword.trim().is_empty() {
+        format!("站内抓链 · {}", title.trim())
+    } else {
+        format!("站内抓链 · 查找「{}」", target_keyword.trim())
+    };
+
+    let label = "anime-link-picker";
+    if let Some(existing) = app.get_webview_window(label) {
+        let _ = existing.close();
+    }
+
+    let script = anime_link_pick_script(&target_keyword);
+    let app_for_nav = app.clone();
+    let app_for_new_win = app.clone();
+    let label_for_new_win = label.to_string();
+
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        &app,
+        label,
+        tauri::WebviewUrl::External(parsed_url),
+    )
+    .title(&win_title)
+    .inner_size(1200.0, 800.0)
+    .min_inner_size(640.0, 480.0)
+    .center()
+    .initialization_script(&script)
+    .on_navigation(move |nav_url| {
+        if nav_url.host_str() == Some("animeshelf-anime-link.invalid") {
+            if let Some(query) = nav_url.query() {
+                for pair in query.split('&') {
+                    if let Some(raw_data) = pair.strip_prefix("data=") {
+                        let decoded = percent_decode_utf8(raw_data);
+                        if let Ok(payload) = serde_json::from_str::<AnimePlayLinkPick>(&decoded) {
+                            if payload.url.starts_with("http://") || payload.url.starts_with("https://") {
+                                if let Ok(mut guard) = pending_anime_link_picks_queue().lock() {
+                                    guard.push(payload.clone());
+                                }
+                                let _ = app_for_nav.emit_to("main", "anime-link-picker-picked", &payload);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            return false;
+        }
+        true
+    })
+    .on_new_window(move |new_url, _features| {
+        let s = new_url.as_str();
+        if s.starts_with("http://") || s.starts_with("https://") {
+            let app_c = app_for_new_win.clone();
+            let lbl = label_for_new_win.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Some(win) = app_c.get_webview_window(&lbl) {
+                    let _ = win.navigate(new_url);
+                }
             });
         }
+        tauri::webview::NewWindowResponse::Deny
+    })
+    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0");
+
+    if let Ok(webview_dir) = resolve_webview_data_dir(&app) {
+        builder = builder.data_directory(webview_dir);
     }
 
-    candidates.sort_by(|a, b| b.score.cmp(&a.score));
-    candidates.truncate(24);
+    builder
+        .build()
+        .map_err(|e| format!("创建站内抓链窗口失败: {e}"))?;
 
-    Ok(AnimeSiteSearchResult {
-        ok: true,
-        site_url: site_origin,
-        site_name,
-        search_url: final_url_str,
-        used_remote_search,
-        supports_search,
-        candidates,
-        error: String::new(),
-    })
+    Ok(())
+}
+
+#[tauri::command]
+fn cmd_take_pending_anime_link_picks() -> Vec<AnimePlayLinkPick> {
+    if let Ok(mut guard) = pending_anime_link_picks_queue().lock() {
+        std::mem::take(&mut *guard)
+    } else {
+        Vec::new()
+    }
 }
 
 #[tauri::command]
@@ -9475,6 +10332,8 @@ pub fn run() {
             cmd_fetch_manga_preview,
             cmd_browse_manga_site,
             cmd_search_anime_site,
+            cmd_open_anime_link_picker_window,
+            cmd_take_pending_anime_link_picks,
             cmd_get_asmr_download_dir,
             cmd_change_asmr_download_dir,
             cmd_open_asmr_dir,

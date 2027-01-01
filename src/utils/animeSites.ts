@@ -185,3 +185,132 @@ export function getCandidateMatchBadge(
   }
   return null;
 }
+
+export interface AnimeLinkPickPayload {
+  url: string;
+  title?: string;
+  siteName?: string;
+}
+
+export function findMatchingSiteName(
+  sites: ReadonlyArray<AnimePlaybackSite>,
+  rawUrl: string
+): string {
+  try {
+    const targetHost = new URL(normalizeAnimeSiteHttpUrl(rawUrl)).hostname
+      .replace(/^www\./i, '')
+      .toLowerCase();
+    if (!targetHost) return '';
+    const matched = sites.find((s) => {
+      try {
+        const sh = new URL(normalizeAnimeSiteHttpUrl(s.url)).hostname
+          .replace(/^www\./i, '')
+          .toLowerCase();
+        return sh && (targetHost === sh || targetHost.endsWith(`.${sh}`));
+      } catch {
+        return false;
+      }
+    });
+    return matched?.name?.trim() || '';
+  } catch {
+    return '';
+  }
+}
+
+export async function openAnimeLinkPickerWindow(
+  url: string,
+  title: string,
+  targetKeyword: string,
+  onToast?: (msg: string) => void
+): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  const href = normalizeAnimeSiteHttpUrl(url);
+  if (!invoke || !href) return false;
+  try {
+    await invoke('cmd_open_anime_link_picker_window', {
+      url: href,
+      title: title || '',
+      targetKeyword: targetKeyword.trim(),
+    });
+    return true;
+  } catch (err) {
+    onToast?.(`打开内置抓链窗口失败：${String(err)}`);
+    return false;
+  }
+}
+
+export function subscribeAnimeLinkPicker(
+  onPick: (payload: AnimeLinkPickPayload) => void
+): () => void {
+  const invoke = getTauriInvoke();
+  if (!invoke) return () => {};
+
+  let disposed = false;
+  let draining = false;
+
+  const drainPending = async () => {
+    if (disposed || draining) return;
+    draining = true;
+    try {
+      const pending = (await invoke(
+        'cmd_take_pending_anime_link_picks'
+      )) as AnimeLinkPickPayload[];
+      if (!disposed && Array.isArray(pending) && pending.length > 0) {
+        for (const item of pending) {
+          if (item && item.url) {
+            onPick(item);
+          }
+        }
+      }
+    } catch {
+      // ignore invoke error outside desktop
+    } finally {
+      draining = false;
+    }
+  };
+
+  void drainPending();
+
+  const onFocus = () => {
+    void drainPending();
+  };
+  window.addEventListener('focus', onFocus);
+
+  let unlistenFn: (() => void) | null = null;
+  const win = window as unknown as {
+    __TAURI__?: {
+      event?: {
+        listen?: (
+          event: string,
+          cb: (ev: { payload?: unknown }) => void
+        ) => Promise<() => void>;
+      };
+    };
+  };
+  const listenApi = win.__TAURI__?.event?.listen;
+  if (listenApi) {
+    void listenApi('anime-link-picker-picked', () => {
+      void drainPending();
+    })
+      .then((unlisten) => {
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenFn = unlisten;
+        }
+      })
+      .catch(() => {});
+  }
+
+  return () => {
+    disposed = true;
+    window.removeEventListener('focus', onFocus);
+    if (unlistenFn) {
+      try {
+        unlistenFn();
+      } catch {
+        // ignore
+      }
+    }
+  };
+}
