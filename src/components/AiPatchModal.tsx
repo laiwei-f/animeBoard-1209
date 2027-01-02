@@ -207,6 +207,21 @@ export const AiPatchModal: React.FC<AiPatchModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (settingsOpen) setSettingsOpen(false);
+        else if (previewModalOpen) setPreviewModalOpen(false);
+        else onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, settingsOpen, previewModalOpen, onClose]);
+
+  useEffect(() => {
+    if (!open) return;
     const preventNav = (e: DragEvent) => {
       if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
         e.preventDefault();

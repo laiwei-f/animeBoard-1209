@@ -2318,8 +2318,9 @@ export default function App() {
   const handleSidebarSelectFilter = useCallback((f: FilterStatus) => {
     if (viewModeRef.current === 'manga' || viewModeRef.current === 'asmr') setViewMode('grid');
     setCurrentFilter(f);
-    setSeriesFilter('all');
   }, []);
+  const handleSidebarClearSeries = useCallback(() => setSeriesFilter('all'), []);
+  const handleSidebarClearSeriesOnly = useCallback(() => setSeriesOnly(false), []);
   const handleMobileSidebarSelectFilter = useCallback((f: FilterStatus) => {
     if (viewModeRef.current === 'manga' || viewModeRef.current === 'asmr') setViewMode('grid');
     setCurrentFilter(f);
@@ -2569,7 +2570,10 @@ export default function App() {
             years={yearStats}
             yearFilters={yearFilters}
             onToggleYear={handleSidebarToggleYear}
+            seriesFilter={seriesFilter}
             onClearYears={handleSidebarClearYears}
+            onClearSeries={handleSidebarClearSeries}
+            onClearSeriesOnly={handleSidebarClearSeriesOnly}
             onSelectPureManga={handleSelectPureMangaView}
             onSelectAsmr={handleSelectAsmrView}
             onOpenShelf={handleOpenShelf}
@@ -2618,7 +2622,10 @@ export default function App() {
               years={yearStats}
               yearFilters={yearFilters}
               onToggleYear={handleSidebarToggleYear}
+              seriesFilter={seriesFilter}
               onClearYears={handleSidebarClearYears}
+              onClearSeries={handleSidebarClearSeries}
+              onClearSeriesOnly={handleSidebarClearSeriesOnly}
               onSelectPureManga={handleMobileSelectPureMangaView}
               onSelectAsmr={handleMobileSelectAsmrView}
               onOpenShelf={handleMobileOpenShelf}
@@ -2819,6 +2826,9 @@ export default function App() {
                 className="px-2.5 py-1 bg-white border border-zinc-200 rounded-lg text-zinc-700 focus:outline-none max-w-[170px]"
               >
                 <option value="all">全部系列 ({allSeriesNames.length})</option>
+                {seriesFilter !== 'all' && !allSeriesNames.includes(seriesFilter) && (
+                  <option value={seriesFilter}>{seriesFilter}</option>
+                )}
                 {allSeriesNames.map((s) => (
                   <option key={s} value={s}>
                     {s}

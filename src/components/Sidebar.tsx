@@ -63,7 +63,10 @@ interface SidebarProps {
   years: Array<{ year: string; count: number }>;
   yearFilters: string[];
   onToggleYear: (year: string) => void;
+  seriesFilter?: string;
   onClearYears: () => void;
+  onClearSeries?: () => void;
+  onClearSeriesOnly?: () => void;
   onOpenShelf: () => void;
   onOpenCalendar: () => void;
   onOpenNebula: () => void;
@@ -103,7 +106,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   years,
   yearFilters,
   onToggleYear,
+  seriesFilter,
   onClearYears,
+  onClearSeries,
+  onClearSeriesOnly,
   onOpenShelf,
   onOpenCalendar,
   onOpenNebula,
@@ -227,6 +233,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               activeViewMode !== 'asmr' &&
               currentFilter === 'all' &&
               entryKindFilter === 'all' &&
+              (!seriesFilter || seriesFilter === 'all') &&
               !seriesOnly &&
               voiceActorFilters.length === 0 &&
               yearFilters.length === 0
@@ -241,6 +248,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 onSelectEntryKind('all');
                 onClearVoiceActors();
                 onClearYears();
+                onClearSeries?.();
+                onClearSeriesOnly?.();
               }}
               className="flex items-center gap-2.5 flex-1 text-left"
             >
